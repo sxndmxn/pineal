@@ -1,4 +1,7 @@
-#![allow(clippy::print_stdout, reason = "CLI binary produces user-facing output")]
+#![allow(
+    clippy::print_stdout,
+    reason = "CLI binary produces user-facing output"
+)]
 #![allow(clippy::print_stderr, reason = "CLI binary reports errors to stderr")]
 #![allow(clippy::exit, reason = "CLI binary uses process::exit for error codes")]
 
@@ -19,9 +22,12 @@ mod transition;
 #[derive(Parser, Debug)]
 #[command(name = "candela")]
 #[command(author = "candela developers")]
-#[command(version = "0.1.0")]
+#[command(version)]
 #[command(about = "Smooth color temperature transitions for hyprsunset", long_about = None)]
-#[allow(clippy::struct_excessive_bools, reason = "CLI flags are inherently boolean")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "CLI flags are inherently boolean"
+)]
 struct Args {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -181,7 +187,11 @@ fn control_file_from_status(status_file: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(status_file).with_extension("control")
 }
 
-const fn should_set_temperature(optimize_updates: bool, last_sent: Option<u16>, current: u16) -> bool {
+const fn should_set_temperature(
+    optimize_updates: bool,
+    last_sent: Option<u16>,
+    current: u16,
+) -> bool {
     if !optimize_updates {
         return true;
     }
@@ -192,7 +202,10 @@ const fn should_set_temperature(optimize_updates: bool, last_sent: Option<u16>, 
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "daemon loop is inherently sequential")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "daemon loop is inherently sequential"
+)]
 fn run_daemon(
     config: &config::Config,
     dry_run: bool,
@@ -320,9 +333,7 @@ fn run_daemon(
         let progress = transition.progress();
 
         if !quiet {
-            log::info!(
-                "Phase: {phase:?}, Temp: {temp}, Target: {target}, Progress: {progress:.2}",
-            );
+            log::info!("Phase: {phase:?}, Temp: {temp}, Target: {target}, Progress: {progress:.2}",);
         }
 
         if !dry_run {

@@ -52,7 +52,7 @@ pub struct Transition {
 impl Default for Transition {
     fn default() -> Self {
         Self {
-            duration_minutes: 60,
+            duration_minutes: 120,
             easing: "smooth".to_string(),
         }
     }

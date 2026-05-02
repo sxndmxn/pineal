@@ -68,33 +68,42 @@ impl Schedule {
     fn auto_phase(&self, now: DateTime<Local>) -> Phase {
         let (sunrise, sunset) = sunrise_sunset_local(&self.coordinates, now);
         let duration = Duration::minutes(i64::from(self.config.transition.duration_minutes));
+        let half_duration = half_duration(duration);
+        let sunrise_start = sunrise - half_duration;
+        let sunrise_end = sunrise_start + duration;
+        let sunset_start = sunset - half_duration;
+        let sunset_end = sunset_start + duration;
 
-        if now >= sunset + duration {
-            Phase::Night
-        } else if now >= sunset {
+        if now >= sunset_start && now < sunset_end {
             Phase::TransitioningToNight
-        } else if now >= sunrise + duration {
-            Phase::Day
-        } else if now >= sunrise {
+        } else if now >= sunrise_start && now < sunrise_end {
             Phase::TransitioningToDay
+        } else if now >= sunrise_end && now < sunset_start {
+            Phase::Day
         } else {
             Phase::Night
         }
     }
 
     fn fixed_phase(&self, now: DateTime<Local>) -> Phase {
-        let now_time = now.time();
+        let duration = Duration::minutes(i64::from(self.config.transition.duration_minutes));
+        let Some(wakeup_window) =
+            fixed_window_for_anchor(now.date_naive(), self.wakeup_time, duration)
+        else {
+            return Phase::Night;
+        };
+        let Some(bedtime_window) =
+            fixed_window_for_anchor(now.date_naive(), self.bedtime_time, duration)
+        else {
+            return Phase::Night;
+        };
 
-        let transition_duration = Duration::minutes(i64::from(self.config.transition.duration_minutes));
-        let transition_start = self.bedtime_time - transition_duration;
-        let transition_end = self.wakeup_time + transition_duration;
-
-        if now_time >= self.wakeup_time && now_time < transition_end {
+        if now >= wakeup_window.start && now < wakeup_window.end {
             Phase::TransitioningToDay
-        } else if now_time >= transition_end && now_time < transition_start {
-            Phase::Day
-        } else if now_time >= transition_start && now_time < self.bedtime_time {
+        } else if now >= bedtime_window.start && now < bedtime_window.end {
             Phase::TransitioningToNight
+        } else if now >= wakeup_window.end && now < bedtime_window.start {
+            Phase::Day
         } else {
             Phase::Night
         }
@@ -126,18 +135,21 @@ impl Schedule {
         duration: Duration,
     ) -> Option<TransitionWindow> {
         let (sunrise, sunset) = sunrise_sunset_local(&self.coordinates, now);
+        let half_duration = half_duration(duration);
+        let sunset_start = sunset - half_duration;
+        let sunrise_start = sunrise - half_duration;
 
-        if now >= sunset && now < sunset + duration {
+        if now >= sunset_start && now < sunset_start + duration {
             return Some(TransitionWindow {
-                start: sunset,
+                start: sunset_start,
                 start_temp: self.config.temperature.day,
                 target_temp: self.config.temperature.night,
             });
         }
 
-        if now >= sunrise && now < sunrise + duration {
+        if now >= sunrise_start && now < sunrise_start + duration {
             return Some(TransitionWindow {
-                start: sunrise,
+                start: sunrise_start,
                 start_temp: self.config.temperature.night,
                 target_temp: self.config.temperature.day,
             });
@@ -156,21 +168,23 @@ impl Schedule {
     fn auto_next_transition_start(&self, now: DateTime<Local>) -> Option<DateTime<Local>> {
         let (sunrise, sunset) = sunrise_sunset_local(&self.coordinates, now);
         let duration = Duration::minutes(i64::from(self.config.transition.duration_minutes));
+        let half_duration = half_duration(duration);
+        let sunrise_start = sunrise - half_duration;
+        let sunset_start = sunset - half_duration;
 
         let phase = self.auto_phase(now);
         match phase {
-            Phase::Day => Some(sunset),
-            Phase::Night if now >= sunset + duration => {
+            Phase::Day => Some(sunset_start),
+            Phase::Night if now >= sunset_start + duration => {
                 // Night after sunset — next transition is tomorrow's sunrise
                 let tomorrow = now.date_naive().succ_opt()?;
                 let tomorrow_noon = local_datetime(tomorrow, NaiveTime::from_hms_opt(12, 0, 0)?)?;
-                let (tomorrow_sunrise, _) =
-                    sunrise_sunset_local(&self.coordinates, tomorrow_noon);
-                Some(tomorrow_sunrise)
+                let (tomorrow_sunrise, _) = sunrise_sunset_local(&self.coordinates, tomorrow_noon);
+                Some(tomorrow_sunrise - half_duration)
             }
             Phase::Night => {
                 // Night before sunrise — next transition is today's sunrise
-                Some(sunrise)
+                Some(sunrise_start)
             }
             Phase::TransitioningToNight | Phase::TransitioningToDay => None,
         }
@@ -183,18 +197,20 @@ impl Schedule {
         let phase = self.fixed_phase(now);
         match phase {
             Phase::Day => {
-                // Next transition is bedtime - duration (start of TransitioningToNight)
+                // Next transition is the centered bedtime window start.
                 let bedtime_dt = local_datetime(date, self.bedtime_time)?;
-                Some(bedtime_dt - duration)
-            }
-            Phase::Night if now.time() >= self.bedtime_time => {
-                // Night after bedtime — next transition is tomorrow's wakeup
-                let tomorrow = date.succ_opt()?;
-                local_datetime(tomorrow, self.wakeup_time)
+                Some(bedtime_dt - half_duration(duration))
             }
             Phase::Night => {
-                // Night before wakeup — next transition is today's wakeup
-                local_datetime(date, self.wakeup_time)
+                let wakeup_today = local_datetime(date, self.wakeup_time)?;
+                let wakeup_today_start = wakeup_today - half_duration(duration);
+                if now < wakeup_today_start {
+                    Some(wakeup_today_start)
+                } else {
+                    let tomorrow = date.succ_opt()?;
+                    local_datetime(tomorrow, self.wakeup_time)
+                        .map(|wakeup| wakeup - half_duration(duration))
+                }
             }
             Phase::TransitioningToNight | Phase::TransitioningToDay => None,
         }
@@ -206,22 +222,20 @@ impl Schedule {
         duration: Duration,
     ) -> Option<TransitionWindow> {
         let date = now.date_naive();
-        let wakeup_dt = local_datetime(date, self.wakeup_time)?;
-        let bedtime_dt = local_datetime(date, self.bedtime_time)?;
+        let wakeup_window = fixed_window_for_anchor(date, self.wakeup_time, duration)?;
+        let bedtime_window = fixed_window_for_anchor(date, self.bedtime_time, duration)?;
 
-        let wakeup_end = wakeup_dt + duration;
-        if now >= wakeup_dt && now < wakeup_end {
+        if now >= wakeup_window.start && now < wakeup_window.end {
             return Some(TransitionWindow {
-                start: wakeup_dt,
+                start: wakeup_window.start,
                 start_temp: self.config.temperature.night,
                 target_temp: self.config.temperature.day,
             });
         }
 
-        let bedtime_start = bedtime_dt - duration;
-        if now >= bedtime_start && now < bedtime_dt {
+        if now >= bedtime_window.start && now < bedtime_window.end {
             return Some(TransitionWindow {
-                start: bedtime_start,
+                start: bedtime_window.start,
                 start_temp: self.config.temperature.day,
                 target_temp: self.config.temperature.night,
             });
@@ -231,12 +245,20 @@ impl Schedule {
     }
 }
 
+struct FixedWindow {
+    start: DateTime<Local>,
+    end: DateTime<Local>,
+}
+
 fn parse_time(label: &str, value: &str) -> Result<NaiveTime, String> {
     NaiveTime::parse_from_str(value, "%H:%M")
         .map_err(|e| format!("Invalid {label} time '{value}': {e}"))
 }
 
-fn sunrise_sunset_local(coordinates: &Coordinates, now: DateTime<Local>) -> (DateTime<Local>, DateTime<Local>) {
+fn sunrise_sunset_local(
+    coordinates: &Coordinates,
+    now: DateTime<Local>,
+) -> (DateTime<Local>, DateTime<Local>) {
     let solar_day = SolarDay::new(*coordinates, now.date_naive());
 
     let sunrise = solar_day
@@ -251,14 +273,39 @@ fn sunrise_sunset_local(coordinates: &Coordinates, now: DateTime<Local>) -> (Dat
 
 fn local_datetime(date: NaiveDate, time: NaiveTime) -> Option<DateTime<Local>> {
     let naive = date.and_time(time);
-    Local.from_local_datetime(&naive)
+    Local
+        .from_local_datetime(&naive)
         .single()
         .or_else(|| Local.from_local_datetime(&naive).earliest())
         .or_else(|| Local.from_local_datetime(&naive).latest())
 }
 
+fn fixed_window_for_anchor(
+    date: NaiveDate,
+    anchor_time: NaiveTime,
+    duration: Duration,
+) -> Option<FixedWindow> {
+    let anchor = local_datetime(date, anchor_time)?;
+    let start = anchor - half_duration(duration);
+    Some(FixedWindow {
+        start,
+        end: start + duration,
+    })
+}
+
+const fn half_duration(duration: Duration) -> Duration {
+    Duration::seconds(duration.num_seconds() / 2)
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::expect_used,
+        clippy::field_reassign_with_default,
+        clippy::unwrap_used,
+        reason = "tests use hard-coded valid fixtures and direct config mutation for clarity"
+    )]
+
     use super::*;
     use chrono::{Duration, Local, TimeZone, Timelike};
 
@@ -288,16 +335,14 @@ mod tests {
     #[test]
     fn auto_phase_after_sunrise_is_transitioning_to_day() {
         let mut config = auto_test_config();
-        config.transition.duration_minutes = 60;
-        let schedule = Schedule::new(config.clone()).expect("valid config");
+        config.transition.duration_minutes = 120;
+        let schedule = Schedule::new(config).expect("valid config");
 
         let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
         let (sunrise, _) = sunrise_sunset_local(&schedule.coordinates, base);
-        let half_transition = Duration::minutes(i64::from(config.transition.duration_minutes / 2));
-        let during_transition = sunrise + half_transition;
 
         assert_eq!(
-            schedule.current_phase_at(during_transition),
+            schedule.current_phase_at(sunrise),
             Phase::TransitioningToDay
         );
     }
@@ -327,7 +372,7 @@ mod tests {
     #[test]
     fn auto_phase_at_sunset_is_transitioning_to_night() {
         let mut config = auto_test_config();
-        config.transition.duration_minutes = 60;
+        config.transition.duration_minutes = 120;
         let schedule = Schedule::new(config).expect("valid config");
 
         let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
@@ -342,12 +387,12 @@ mod tests {
     #[test]
     fn auto_phase_at_transition_end_is_night() {
         let mut config = auto_test_config();
-        config.transition.duration_minutes = 60;
+        config.transition.duration_minutes = 120;
         let schedule = Schedule::new(config.clone()).expect("valid config");
 
         let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
         let (_, sunset) = sunrise_sunset_local(&schedule.coordinates, base);
-        let end = sunset + Duration::minutes(i64::from(config.transition.duration_minutes));
+        let end = sunset + Duration::minutes(i64::from(config.transition.duration_minutes / 2));
 
         assert_eq!(schedule.current_phase_at(end), Phase::Night);
     }
@@ -367,6 +412,38 @@ mod tests {
     }
 
     #[test]
+    fn auto_phase_starts_transition_before_sunrise() {
+        let mut config = auto_test_config();
+        config.transition.duration_minutes = 120;
+        let schedule = Schedule::new(config).expect("valid config");
+
+        let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+        let (sunrise, _) = sunrise_sunset_local(&schedule.coordinates, base);
+        let transition_start = sunrise - Duration::hours(1);
+
+        assert_eq!(
+            schedule.current_phase_at(transition_start),
+            Phase::TransitioningToDay
+        );
+    }
+
+    #[test]
+    fn auto_phase_starts_transition_before_sunset() {
+        let mut config = auto_test_config();
+        config.transition.duration_minutes = 120;
+        let schedule = Schedule::new(config).expect("valid config");
+
+        let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+        let (_, sunset) = sunrise_sunset_local(&schedule.coordinates, base);
+        let transition_start = sunset - Duration::hours(1);
+
+        assert_eq!(
+            schedule.current_phase_at(transition_start),
+            Phase::TransitioningToNight
+        );
+    }
+
+    #[test]
     fn fixed_phase_boundaries() {
         let mut config = Config::default();
         config.mode = Mode::Fixed;
@@ -378,37 +455,49 @@ mod tests {
         let day = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
 
         let wakeup = day.with_hour(7).unwrap().with_minute(0).unwrap();
-        let wakeup_end = wakeup + Duration::minutes(60);
+        let wakeup_start = wakeup - Duration::minutes(30);
+        let wakeup_end = wakeup + Duration::minutes(30);
         let bedtime = day.with_hour(22).unwrap().with_minute(0).unwrap();
-        let bedtime_start = bedtime - Duration::minutes(60);
+        let bedtime_start = bedtime - Duration::minutes(30);
+        let bedtime_end = bedtime + Duration::minutes(30);
 
+        assert_eq!(
+            schedule.current_phase_at(wakeup_start),
+            Phase::TransitioningToDay
+        );
         assert_eq!(schedule.current_phase_at(wakeup), Phase::TransitioningToDay);
         assert_eq!(schedule.current_phase_at(wakeup_end), Phase::Day);
         assert_eq!(
             schedule.current_phase_at(bedtime_start),
             Phase::TransitioningToNight
         );
-        assert_eq!(schedule.current_phase_at(bedtime), Phase::Night);
+        assert_eq!(
+            schedule.current_phase_at(bedtime),
+            Phase::TransitioningToNight
+        );
+        assert_eq!(schedule.current_phase_at(bedtime_end), Phase::Night);
     }
 
     // --- next_transition_start tests (auto mode) ---
 
     #[test]
     fn next_transition_during_day_is_sunset() {
-        let config = auto_test_config();
+        let mut config = auto_test_config();
+        config.transition.duration_minutes = 120;
         let schedule = Schedule::new(config).expect("valid config");
 
         let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
         let (_, sunset) = sunrise_sunset_local(&schedule.coordinates, base);
+        let expected = sunset - Duration::hours(1);
 
         let result = schedule.next_transition_start(base);
-        assert_eq!(result, Some(sunset));
+        assert_eq!(result, Some(expected));
     }
 
     #[test]
     fn next_transition_during_night_after_sunset_is_tomorrow_sunrise() {
         let mut config = auto_test_config();
-        config.transition.duration_minutes = 30;
+        config.transition.duration_minutes = 120;
         let schedule = Schedule::new(config).expect("valid config");
 
         let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
@@ -417,24 +506,27 @@ mod tests {
 
         let tomorrow_noon = Local.with_ymd_and_hms(2024, 6, 2, 12, 0, 0).unwrap();
         let (tomorrow_sunrise, _) = sunrise_sunset_local(&schedule.coordinates, tomorrow_noon);
+        let expected = tomorrow_sunrise - Duration::hours(1);
 
         let result = schedule.next_transition_start(night);
-        assert_eq!(result, Some(tomorrow_sunrise));
+        assert_eq!(result, Some(expected));
     }
 
     #[test]
     fn next_transition_during_night_before_sunrise_is_today_sunrise() {
-        let config = auto_test_config();
+        let mut config = auto_test_config();
+        config.transition.duration_minutes = 120;
         let schedule = Schedule::new(config).expect("valid config");
 
         let base = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
         let (sunrise, _) = sunrise_sunset_local(&schedule.coordinates, base);
         let early_morning = base.with_hour(2).unwrap().with_minute(0).unwrap();
+        let expected = sunrise - Duration::hours(1);
 
         assert_eq!(schedule.current_phase_at(early_morning), Phase::Night);
 
         let result = schedule.next_transition_start(early_morning);
-        assert_eq!(result, Some(sunrise));
+        assert_eq!(result, Some(expected));
     }
 
     #[test]
@@ -473,7 +565,7 @@ mod tests {
         let day = Local.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
         assert_eq!(schedule.current_phase_at(day), Phase::Day);
 
-        let expected = day.with_hour(21).unwrap().with_minute(0).unwrap();
+        let expected = day.with_hour(21).unwrap().with_minute(30).unwrap();
         assert_eq!(schedule.next_transition_start(day), Some(expected));
     }
 
@@ -485,7 +577,7 @@ mod tests {
         let early = Local.with_ymd_and_hms(2024, 6, 1, 3, 0, 0).unwrap();
         assert_eq!(schedule.current_phase_at(early), Phase::Night);
 
-        let expected = early.with_hour(7).unwrap().with_minute(0).unwrap();
+        let expected = early.with_hour(6).unwrap().with_minute(30).unwrap();
         assert_eq!(schedule.next_transition_start(early), Some(expected));
     }
 
@@ -497,7 +589,7 @@ mod tests {
         let late = Local.with_ymd_and_hms(2024, 6, 1, 23, 0, 0).unwrap();
         assert_eq!(schedule.current_phase_at(late), Phase::Night);
 
-        let expected = Local.with_ymd_and_hms(2024, 6, 2, 7, 0, 0).unwrap();
+        let expected = Local.with_ymd_and_hms(2024, 6, 2, 6, 30, 0).unwrap();
         assert_eq!(schedule.next_transition_start(late), Some(expected));
     }
 
@@ -506,11 +598,8 @@ mod tests {
         let config = fixed_test_config();
         let schedule = Schedule::new(config).expect("valid config");
 
-        let wakeup = Local.with_ymd_and_hms(2024, 6, 1, 7, 30, 0).unwrap();
-        assert_eq!(
-            schedule.current_phase_at(wakeup),
-            Phase::TransitioningToDay
-        );
+        let wakeup = Local.with_ymd_and_hms(2024, 6, 1, 7, 0, 0).unwrap();
+        assert_eq!(schedule.current_phase_at(wakeup), Phase::TransitioningToDay);
         assert_eq!(schedule.next_transition_start(wakeup), None);
     }
 }
