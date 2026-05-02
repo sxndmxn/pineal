@@ -17,7 +17,7 @@ Smooth color temperature transitions for hyprsunset.
 ### From Source
 
 ```bash
-git clone https://github.com/candela/candela
+git clone https://github.com/sxndmxn/candela
 cd candela
 cargo build --release
 cargo install --path .
@@ -45,8 +45,8 @@ wakeup = "07:00"
 bedtime = "22:00"
 
 [transition]
-duration_minutes = 60
-easing = "linear"
+duration_minutes = 120
+easing = "smooth"
 
 [temperature]
 day = 6500
@@ -67,8 +67,8 @@ status_update_interval = 1
 | `location.longitude` | Longitude for sunrise/sunset | `0.0` |
 | `schedule.wakeup` | Wake time (HH:MM) | `07:00` |
 | `schedule.bedtime` | Bed time (HH:MM) | `22:00` |
-| `transition.duration_minutes` | Transition duration | `60` |
-| `transition.easing` | Easing function | `linear` |
+| `transition.duration_minutes` | Total transition duration, centered on sunrise/sunset or wakeup/bedtime | `120` |
+| `transition.easing` | Easing function | `smooth` |
 | `temperature.day` | Day temperature (K) | `6500` |
 | `temperature.night` | Night temperature (K) | `1500` |
 | `daemon.tick_interval_seconds` | Update interval | `5` |
@@ -85,8 +85,8 @@ CANDELA_LATITUDE=48.516
 CANDELA_LONGITUDE=9.12
 CANDELA_DAY_TEMP=6500
 CANDELA_NIGHT_TEMP=1500
-CANDELA_TRANSITION_DURATION=60
-CANDELA_EASING=linear
+CANDELA_TRANSITION_DURATION=120
+CANDELA_EASING=smooth
 CANDELA_TICK_INTERVAL=5
 CANDELA_OPTIMIZE_UPDATES=true
 CANDELA_STATUS_UPDATE_INTERVAL=1

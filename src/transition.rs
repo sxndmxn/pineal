@@ -1,6 +1,9 @@
 use crate::config::Config;
 
-#[allow(clippy::struct_field_names, reason = "fields mirror the domain terminology")]
+#[allow(
+    clippy::struct_field_names,
+    reason = "fields mirror the domain terminology"
+)]
 pub struct Transition {
     config: Config,
     current_temperature: u16,
@@ -102,7 +105,11 @@ impl Transition {
             return;
         }
 
-        let clamped_elapsed = if elapsed > duration { duration } else { elapsed };
+        let clamped_elapsed = if elapsed > duration {
+            duration
+        } else {
+            elapsed
+        };
         let progress = clamped_elapsed.as_secs_f64() / duration.as_secs_f64();
         let eased_progress = self.apply_easing(progress);
 
@@ -115,7 +122,8 @@ impl Transition {
         self.phase_start_time = std::time::Instant::now()
             .checked_sub(clamped_elapsed)
             .unwrap_or_else(std::time::Instant::now);
-        self.transition_start_timestamp = current_unix_timestamp().saturating_sub(clamped_elapsed.as_secs());
+        self.transition_start_timestamp =
+            current_unix_timestamp().saturating_sub(clamped_elapsed.as_secs());
         self.in_transition = clamped_elapsed < duration;
     }
 
@@ -231,6 +239,13 @@ fn current_unix_timestamp() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::field_reassign_with_default,
+        clippy::float_cmp,
+        clippy::unchecked_time_subtraction,
+        reason = "tests use direct fixture setup and exact values for deterministic transition checks"
+    )]
+
     use super::*;
     use crate::config::Config;
     use std::time::Duration;

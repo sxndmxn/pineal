@@ -14,8 +14,9 @@ wakeup = "07:00"
 bedtime = "22:00"
 
 [transition]
-# Transition duration in minutes
-duration_minutes = 60
+# Total transition duration in minutes. Sunrise, sunset, wakeup, and bedtime
+# sit at the midpoint of the transition for a gradual F.lux-like ramp.
+duration_minutes = 120
 # Easing function for temperature transitions:
 #   linear    - constant rate, no smoothing
 #   ease_in   - starts slow, accelerates (quadratic)
