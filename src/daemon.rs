@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 const CONTROL_POLL: Duration = Duration::from_millis(200);
 
-/// Run a single Candela daemon until it receives a termination signal.
+/// Run a single Circadian+ daemon until it receives a termination signal.
 ///
 /// # Errors
 ///
@@ -98,7 +98,7 @@ fn bind_control_socket(path: &Path) -> Result<UnixListener, DaemonError> {
         Ok(_) => {
             if UnixStream::connect(path).is_ok() {
                 return Err(DaemonError::new(format!(
-                    "another Candela daemon is already listening at {}",
+                    "another Circadian+ daemon is already listening at {}",
                     path.display()
                 )));
             }
@@ -314,7 +314,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("system time")
             .as_nanos();
-        std::env::temp_dir().join(format!("candela-test-{}-{nonce}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "circadian-plus-test-{}-{nonce}",
+            std::process::id()
+        ))
     }
 
     fn wait_for_daemon(socket: &Path) {
@@ -331,8 +334,8 @@ mod tests {
     #[test]
     fn socket_path_shares_status_runtime_directory() {
         assert_eq!(
-            control_socket_path(Path::new("/run/user/1000/candela/status.json")),
-            PathBuf::from("/run/user/1000/candela/control.sock")
+            control_socket_path(Path::new("/run/user/1000/circadian-plus/status.json")),
+            PathBuf::from("/run/user/1000/circadian-plus/control.sock")
         );
     }
 

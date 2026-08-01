@@ -1,10 +1,10 @@
-# Candela Contributor Instructions
+# Circadian+ Contributor Instructions
 
 ## Purpose
 
-Candela is a small solar scheduler for `hyprsunset`. Keep the boundary sharp:
+Circadian+ is a small solar scheduler for `hyprsunset`. Keep the boundary sharp:
 
-- Candela decides the desired display state from time, configuration, and
+- Circadian+ decides the desired display state from time, configuration, and
   explicit user overrides.
 - `hyprsunset` applies that state.
 - The user service manager owns both processes and their lifecycle.
@@ -25,7 +25,7 @@ the standard library is sufficient.
   morning `end` and evening `start`.
 - Manual `set`, `identity`, and `pause` overrides last for the daemon session
   until `resume`; never pretend they are permanent.
-- Candela must not spawn, kill, or detect `hyprsunset` by process name. Apply
+- Circadian+ must not spawn, kill, or detect `hyprsunset` by process name. Apply
   through verified IPC and retry bounded failures. Systemd owns lifecycle.
 - A failed display write must remain visible in status and retry promptly; it
   must not wait for the next solar event.
@@ -38,8 +38,8 @@ the standard library is sufficient.
   sunrise/sunset events.
 - Publish status atomically. Keep the control socket private and enforce a
   single daemon instance.
-- Keep `~/.config/hypr/hyprsunset.conf` profile-free when documenting Candela;
-  native profiles can override Candela IPC writes.
+- Keep `~/.config/hypr/hyprsunset.conf` profile-free when documenting Circadian+;
+  native profiles can override Circadian+ IPC writes.
 
 ## Architecture
 
@@ -92,7 +92,7 @@ For daemon, protocol, or driver changes, also verify:
 - `set`/`identity`/`pause` followed by `resume` over the real Unix socket;
 - atomic status JSON and `0600` socket permissions;
 - duplicate-daemon rejection and stale-socket recovery;
-- the packaged user unit orders Candela after `hyprsunset.service`.
+- the packaged user unit orders Circadian+ after `hyprsunset.service`.
 
-Live validation may restart `candela.service` and `hyprsunset.service`, but
+Live validation may restart `circadian-plus.service` and `hyprsunset.service`, but
 must not restart Hyprland or the graphical session without explicit approval.

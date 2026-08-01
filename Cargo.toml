@@ -1,17 +1,17 @@
 [package]
-name = "candela-hyprland"
+name = "circadian-plus"
 version = "0.3.0"
 edition = "2021"
-description = "Solar-aware color temperature control for hyprsunset"
-authors = ["candela developers"]
+description = "Solar-aware color temperature scheduling for hyprsunset"
+authors = ["sxndmxn"]
 license = "MIT"
-repository = "https://github.com/sxndmxn/candela"
-keywords = ["hyprland", "color-temperature", "wayland", "hyprsunset"]
+repository = "https://github.com/sxndmxn/circadian-plus"
+keywords = ["hyprland", "color-temperature", "wayland", "hyprsunset", "circadian"]
 categories = ["command-line-utilities"]
 rust-version = "1.85"
 
 [[bin]]
-name = "candela"
+name = "circadian-plus"
 path = "src/main.rs"
 
 [dependencies]

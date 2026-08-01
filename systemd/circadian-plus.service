@@ -1,6 +1,6 @@
 [Unit]
-Description=Solar-aware color temperature control for hyprsunset
-Documentation=https://github.com/sxndmxn/candela
+Description=Circadian+ solar scheduler for hyprsunset
+Documentation=https://github.com/sxndmxn/circadian-plus
 Requires=hyprsunset.service
 After=graphical-session.target hyprsunset.service
 PartOf=graphical-session.target
@@ -9,10 +9,10 @@ ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
 
 [Service]
 Type=simple
-ExecStart=%h/.cargo/bin/candela --config %h/.config/candela/config.toml daemon
+ExecStart=%h/.cargo/bin/circadian-plus --config %h/.config/circadian-plus/config.toml daemon
 Restart=on-failure
 RestartSec=5
-RuntimeDirectory=candela
+RuntimeDirectory=circadian-plus
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes

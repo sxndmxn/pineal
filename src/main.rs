@@ -5,12 +5,12 @@
     reason = "the CLI writes requested data to stdout and diagnostics to stderr"
 )]
 
-use candela_hyprland::config::{expand_path, Config};
-use candela_hyprland::daemon;
-use candela_hyprland::protocol::{self, ControlRequest};
-use candela_hyprland::scheduler::{ScheduleSnapshot, Scheduler};
-use candela_hyprland::status::Status;
-use candela_hyprland::HyprsunsetDriver;
+use circadian_plus::config::{expand_path, Config};
+use circadian_plus::daemon;
+use circadian_plus::protocol::{self, ControlRequest};
+use circadian_plus::scheduler::{ScheduleSnapshot, Scheduler};
+use circadian_plus::status::Status;
+use circadian_plus::HyprsunsetDriver;
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(
     version,
-    about = "Solar-aware color temperature control for hyprsunset"
+    about = "Solar-aware color temperature scheduling for hyprsunset"
 )]
 struct Args {
     #[command(subcommand)]
@@ -63,7 +63,7 @@ fn main() {
     let args = Args::parse();
     init_logging(&args);
     if let Err(error) = run(args) {
-        eprintln!("candela: {error}");
+        eprintln!("circadian-plus: {error}");
         std::process::exit(1);
     }
 }

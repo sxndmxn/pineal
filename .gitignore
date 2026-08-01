@@ -1,5 +1,5 @@
 target/
 *.toml
-!candela.toml
+!circadian-plus.toml
 !Cargo.toml
 .DS_Store

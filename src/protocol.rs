@@ -94,7 +94,7 @@ impl ControlResponse {
 pub fn request(socket: &Path, command: ControlRequest) -> Result<Status, ProtocolError> {
     let mut stream = UnixStream::connect(socket).map_err(|error| {
         ProtocolError::new(format!(
-            "cannot connect to Candela daemon at {}: {error}",
+            "cannot connect to Circadian+ daemon at {}: {error}",
             socket.display()
         ))
     })?;

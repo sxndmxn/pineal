@@ -3,10 +3,10 @@
     reason = "process-level tests use isolated fixtures and fail with contextual diagnostics"
 )]
 
-use candela_hyprland::daemon::control_socket_path;
-use candela_hyprland::protocol::{self, ControlRequest, ControlResponse};
-use candela_hyprland::scheduler::DisplayState;
-use candela_hyprland::status::{OverrideMode, Status};
+use circadian_plus::daemon::control_socket_path;
+use circadian_plus::protocol::{self, ControlRequest, ControlResponse};
+use circadian_plus::scheduler::DisplayState;
+use circadian_plus::status::{OverrideMode, Status};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -18,20 +18,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-const CANDELA_ENV: [&str; 13] = [
-    "CANDELA_MODE",
-    "CANDELA_LATITUDE",
-    "CANDELA_LONGITUDE",
-    "CANDELA_DAY_TEMP",
-    "CANDELA_NIGHT_TEMP",
-    "CANDELA_TRANSITION_DURATION",
-    "CANDELA_EASING",
-    "CANDELA_MORNING_ANCHOR",
-    "CANDELA_EVENING_ANCHOR",
-    "CANDELA_WAKEUP",
-    "CANDELA_BEDTIME",
-    "CANDELA_TRANSITION_TICK",
-    "CANDELA_IDLE_TICK",
+const CIRCADIAN_PLUS_ENV: [&str; 13] = [
+    "CIRCADIAN_PLUS_MODE",
+    "CIRCADIAN_PLUS_LATITUDE",
+    "CIRCADIAN_PLUS_LONGITUDE",
+    "CIRCADIAN_PLUS_DAY_TEMP",
+    "CIRCADIAN_PLUS_NIGHT_TEMP",
+    "CIRCADIAN_PLUS_TRANSITION_DURATION",
+    "CIRCADIAN_PLUS_EASING",
+    "CIRCADIAN_PLUS_MORNING_ANCHOR",
+    "CIRCADIAN_PLUS_EVENING_ANCHOR",
+    "CIRCADIAN_PLUS_WAKEUP",
+    "CIRCADIAN_PLUS_BEDTIME",
+    "CIRCADIAN_PLUS_TRANSITION_TICK",
+    "CIRCADIAN_PLUS_IDLE_TICK",
 ];
 static FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -53,7 +53,7 @@ impl Fixture {
             .as_nanos();
         let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "candela-cli-test-{}-{nonce}-{sequence}",
+            "circadian-plus-cli-test-{}-{nonce}-{sequence}",
             std::process::id()
         ));
         let fake_bin = root.join("bin");
@@ -96,8 +96,8 @@ status_file = "{status_value}"
         fs::write(
             &fake_hyprctl,
             r#"#!/bin/sh
-printf '%s\n' "$*" >> "$CANDELA_TEST_DRIVER_LOG"
-if [ -e "$CANDELA_TEST_FAILURE_MARKER" ]; then
+printf '%s\n' "$*" >> "$CIRCADIAN_PLUS_TEST_DRIVER_LOG"
+if [ -e "$CIRCADIAN_PLUS_TEST_FAILURE_MARKER" ]; then
     printf 'fake hyprctl unavailable\n' >&2
     exit 23
 fi
@@ -125,18 +125,18 @@ fi
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_candela"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_circadian-plus"));
         command
             .arg("--config")
             .arg(&self.config)
             .env("PATH", &self.search_path)
-            .env("CANDELA_TEST_DRIVER_LOG", &self.driver_log)
-            .env("CANDELA_TEST_FAILURE_MARKER", &self.failure_marker);
-        for name in CANDELA_ENV {
+            .env("CIRCADIAN_PLUS_TEST_DRIVER_LOG", &self.driver_log)
+            .env("CIRCADIAN_PLUS_TEST_FAILURE_MARKER", &self.failure_marker);
+        for name in CIRCADIAN_PLUS_ENV {
             command.env_remove(name);
         }
-        command.env_remove("CANDELA_RETRY_SECONDS");
-        command.env_remove("CANDELA_STATUS_FILE");
+        command.env_remove("CIRCADIAN_PLUS_RETRY_SECONDS");
+        command.env_remove("CIRCADIAN_PLUS_STATUS_FILE");
         command
     }
 
@@ -147,7 +147,7 @@ fi
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("start isolated Candela daemon");
+            .expect("start isolated Circadian+ daemon");
         DaemonGuard { child }
     }
 
@@ -161,10 +161,10 @@ fi
         let output = self.run(args);
         assert!(
             output.status.success(),
-            "candela {args:?} failed: {}",
+            "circadian-plus {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).expect("Candela emits valid JSON")
+        serde_json::from_slice(&output.stdout).expect("Circadian+ emits valid JSON")
     }
 
     fn wait_for_status(&self, predicate: impl Fn(&Status) -> bool) -> Status {
@@ -218,26 +218,29 @@ fn bounded_output(mut command: Command) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("start bounded Candela command");
+        .expect("start bounded Circadian+ command");
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     let timed_out = loop {
         if child
             .try_wait()
-            .expect("inspect bounded Candela command")
+            .expect("inspect bounded Circadian+ command")
             .is_some()
         {
             break false;
         }
         if Instant::now() >= deadline {
-            child.kill().expect("stop timed-out Candela command");
+            child.kill().expect("stop timed-out Circadian+ command");
             break true;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     let output = child
         .wait_with_output()
-        .expect("collect bounded Candela command output");
-    assert!(!timed_out, "Candela command exceeded {COMMAND_TIMEOUT:?}");
+        .expect("collect bounded Circadian+ command output");
+    assert!(
+        !timed_out,
+        "Circadian+ command exceeded {COMMAND_TIMEOUT:?}"
+    );
     output
 }
 
@@ -363,7 +366,7 @@ fn malformed_clients_and_duplicate_daemons_do_not_disrupt_the_server() {
     let duplicate = fixture.run(&["daemon"]);
     assert!(!duplicate.status.success());
     assert!(String::from_utf8_lossy(&duplicate.stderr)
-        .contains("another Candela daemon is already listening"));
+        .contains("another Circadian+ daemon is already listening"));
 
     let status = protocol::request(&fixture.socket, ControlRequest::Status)
         .expect("original daemon remains responsive");

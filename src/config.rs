@@ -104,7 +104,7 @@ impl Default for Daemon {
             transition_tick_seconds: 5,
             idle_tick_seconds: 30,
             retry_seconds: 5,
-            status_file: "$XDG_RUNTIME_DIR/candela/status.json".to_string(),
+            status_file: "$XDG_RUNTIME_DIR/circadian-plus/status.json".to_string(),
         }
     }
 }
@@ -137,14 +137,14 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// Find the first Candela configuration in the documented search order.
+/// Find the first Circadian+ configuration in the documented search order.
 #[must_use]
 pub fn find_config() -> Option<PathBuf> {
     let mut locations = Vec::with_capacity(3);
-    locations.push(PathBuf::from("candela.toml"));
+    locations.push(PathBuf::from("circadian-plus.toml"));
     if let Some(config_dir) = dirs::config_dir() {
-        locations.push(config_dir.join("candela/config.toml"));
-        locations.push(config_dir.join("candela.toml"));
+        locations.push(config_dir.join("circadian-plus/config.toml"));
+        locations.push(config_dir.join("circadian-plus.toml"));
     }
     locations.into_iter().find(|path| path.is_file())
 }
@@ -178,7 +178,7 @@ impl Config {
             .or_else(find_config)
             .ok_or_else(|| {
                 ConfigError::new(
-                    "no config found; create ~/.config/candela/config.toml or pass --config",
+                    "no config found; create ~/.config/circadian-plus/config.toml or pass --config",
                 )
             })?;
         Ok((Self::load(&path)?, path))
@@ -256,19 +256,23 @@ impl Config {
     }
 
     fn apply_env(&mut self) -> Result<(), ConfigError> {
-        if let Some(value) = env("CANDELA_MODE")? {
+        if let Some(value) = env("CIRCADIAN_PLUS_MODE")? {
             self.mode = match value.to_ascii_lowercase().as_str() {
                 "auto" => Mode::Auto,
                 "fixed" => Mode::Fixed,
-                _ => return Err(ConfigError::new("CANDELA_MODE must be auto or fixed")),
+                _ => {
+                    return Err(ConfigError::new(
+                        "CIRCADIAN_PLUS_MODE must be auto or fixed",
+                    ));
+                }
             };
         }
 
-        let latitude = env("CANDELA_LATITUDE")?
-            .map(|value| parse_env("CANDELA_LATITUDE", &value))
+        let latitude = env("CIRCADIAN_PLUS_LATITUDE")?
+            .map(|value| parse_env("CIRCADIAN_PLUS_LATITUDE", &value))
             .transpose()?;
-        let longitude = env("CANDELA_LONGITUDE")?
-            .map(|value| parse_env("CANDELA_LONGITUDE", &value))
+        let longitude = env("CIRCADIAN_PLUS_LONGITUDE")?
+            .map(|value| parse_env("CIRCADIAN_PLUS_LONGITUDE", &value))
             .transpose()?;
         match (self.location.as_mut(), latitude, longitude) {
             (Some(location), latitude, longitude) => {
@@ -288,44 +292,46 @@ impl Config {
             (None, None, None) => {}
             (None, _, _) => {
                 return Err(ConfigError::new(
-                    "CANDELA_LATITUDE and CANDELA_LONGITUDE must be set together when [location] is absent",
+                    "CIRCADIAN_PLUS_LATITUDE and CIRCADIAN_PLUS_LONGITUDE must be set together when [location] is absent",
                 ));
             }
         }
-        if let Some(value) = env("CANDELA_DAY_TEMP")? {
-            self.temperature.day = parse_env("CANDELA_DAY_TEMP", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_DAY_TEMP")? {
+            self.temperature.day = parse_env("CIRCADIAN_PLUS_DAY_TEMP", &value)?;
         }
-        if let Some(value) = env("CANDELA_NIGHT_TEMP")? {
-            self.temperature.night = parse_env("CANDELA_NIGHT_TEMP", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_NIGHT_TEMP")? {
+            self.temperature.night = parse_env("CIRCADIAN_PLUS_NIGHT_TEMP", &value)?;
         }
-        if let Some(value) = env("CANDELA_TRANSITION_DURATION")? {
-            self.transition.duration_minutes = parse_env("CANDELA_TRANSITION_DURATION", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_TRANSITION_DURATION")? {
+            self.transition.duration_minutes =
+                parse_env("CIRCADIAN_PLUS_TRANSITION_DURATION", &value)?;
         }
-        if let Some(value) = env("CANDELA_EASING")? {
+        if let Some(value) = env("CIRCADIAN_PLUS_EASING")? {
             self.transition.easing = value;
         }
-        if let Some(value) = env("CANDELA_MORNING_ANCHOR")? {
-            self.transition.morning_anchor = parse_anchor("CANDELA_MORNING_ANCHOR", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_MORNING_ANCHOR")? {
+            self.transition.morning_anchor = parse_anchor("CIRCADIAN_PLUS_MORNING_ANCHOR", &value)?;
         }
-        if let Some(value) = env("CANDELA_EVENING_ANCHOR")? {
-            self.transition.evening_anchor = parse_anchor("CANDELA_EVENING_ANCHOR", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_EVENING_ANCHOR")? {
+            self.transition.evening_anchor = parse_anchor("CIRCADIAN_PLUS_EVENING_ANCHOR", &value)?;
         }
-        if let Some(value) = env("CANDELA_WAKEUP")? {
+        if let Some(value) = env("CIRCADIAN_PLUS_WAKEUP")? {
             self.schedule.wakeup = value;
         }
-        if let Some(value) = env("CANDELA_BEDTIME")? {
+        if let Some(value) = env("CIRCADIAN_PLUS_BEDTIME")? {
             self.schedule.bedtime = value;
         }
-        if let Some(value) = env("CANDELA_TRANSITION_TICK")? {
-            self.daemon.transition_tick_seconds = parse_env("CANDELA_TRANSITION_TICK", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_TRANSITION_TICK")? {
+            self.daemon.transition_tick_seconds =
+                parse_env("CIRCADIAN_PLUS_TRANSITION_TICK", &value)?;
         }
-        if let Some(value) = env("CANDELA_IDLE_TICK")? {
-            self.daemon.idle_tick_seconds = parse_env("CANDELA_IDLE_TICK", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_IDLE_TICK")? {
+            self.daemon.idle_tick_seconds = parse_env("CIRCADIAN_PLUS_IDLE_TICK", &value)?;
         }
-        if let Some(value) = env("CANDELA_RETRY_SECONDS")? {
-            self.daemon.retry_seconds = parse_env("CANDELA_RETRY_SECONDS", &value)?;
+        if let Some(value) = env("CIRCADIAN_PLUS_RETRY_SECONDS")? {
+            self.daemon.retry_seconds = parse_env("CIRCADIAN_PLUS_RETRY_SECONDS", &value)?;
         }
-        if let Some(value) = env("CANDELA_STATUS_FILE")? {
+        if let Some(value) = env("CIRCADIAN_PLUS_STATUS_FILE")? {
             self.daemon.status_file = value;
         }
         Ok(())
@@ -464,15 +470,15 @@ mod tests {
             return;
         };
         assert_eq!(
-            expand_path("$XDG_RUNTIME_DIR/candela/status.json").ok(),
-            Some(PathBuf::from(runtime).join("candela/status.json"))
+            expand_path("$XDG_RUNTIME_DIR/circadian-plus/status.json").ok(),
+            Some(PathBuf::from(runtime).join("circadian-plus/status.json"))
         );
     }
 
     #[test]
     fn missing_explicit_config_is_an_error() {
         let path = std::env::temp_dir().join(format!(
-            "candela-missing-config-{}-{}.toml",
+            "circadian-plus-missing-config-{}-{}.toml",
             std::process::id(),
             std::thread::current().name().unwrap_or("test")
         ));
