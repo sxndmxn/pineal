@@ -84,6 +84,17 @@ cargo audit
 git diff --check
 ```
 
+## Releases
+
+- Release only a clean commit already merged to `master`.
+- Update `CHANGELOG.md` and make the Cargo version match the immutable
+  `vMAJOR.MINOR.PATCH` tag.
+- Run every required check plus `cargo package --locked` before tagging.
+- The tag-driven release workflow must publish crates.io successfully before
+  it creates the GitHub release.
+- Never create a tag, publish a crate, or create a GitHub release without
+  explicit user authorization.
+
 For daemon, protocol, or driver changes, also verify:
 
 - exact identity during stable daylight;

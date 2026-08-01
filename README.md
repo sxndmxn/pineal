@@ -1,5 +1,8 @@
 # Circadian+
 
+[![CI](https://github.com/sxndmxn/circadian-plus/actions/workflows/ci.yml/badge.svg)](https://github.com/sxndmxn/circadian-plus/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/circadian-plus.svg)](https://crates.io/crates/circadian-plus)
+
 Circadian+ is a small solar scheduler for
 [`hyprsunset`](https://wiki.hypr.land/Hypr-Ecosystem/hyprsunset/).
 Hyprsunset applies display color transforms; Circadian+ decides *when* to use
@@ -24,12 +27,17 @@ Circadian+ and hyprsunset must not define competing schedules. Keep
 
 ## Install
 
-Install the repository directly:
+Install the command from crates.io:
 
 ```bash
-git clone https://github.com/sxndmxn/circadian-plus
+cargo install circadian-plus --locked
+```
+
+Install the user service and example configuration from the matching release:
+
+```bash
+git clone --depth 1 --branch v0.3.0 https://github.com/sxndmxn/circadian-plus
 cd circadian-plus
-cargo install --path . --locked
 install -Dm644 systemd/circadian-plus.service \
   ~/.config/systemd/user/circadian-plus.service
 install -Dm600 circadian-plus.toml ~/.config/circadian-plus/config.toml
@@ -38,6 +46,11 @@ systemctl --user enable --now hyprsunset.service circadian-plus.service
 ```
 
 The Cargo package and installed command are both named `circadian-plus`.
+
+[Crate](https://crates.io/crates/circadian-plus) ·
+[API documentation](https://docs.rs/circadian-plus) ·
+[Releases](https://github.com/sxndmxn/circadian-plus/releases) ·
+[Changelog](CHANGELOG.md)
 
 ## Configure
 
