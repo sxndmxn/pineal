@@ -1,13 +1,18 @@
 [package]
-name = "candela"
-version = "0.2.0"
+name = "candela-hyprland"
+version = "0.3.0"
 edition = "2021"
-description = "Smooth color temperature transitions for hyprsunset"
+description = "Solar-aware color temperature control for hyprsunset"
 authors = ["candela developers"]
 license = "MIT"
 repository = "https://github.com/sxndmxn/candela"
 keywords = ["hyprland", "color-temperature", "wayland", "hyprsunset"]
 categories = ["command-line-utilities"]
+rust-version = "1.85"
+
+[[bin]]
+name = "candela"
+path = "src/main.rs"
 
 [dependencies]
 sunrise = "1.2"

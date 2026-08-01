@@ -1,51 +1,56 @@
-# candela [WIP]
+# Candela
 
-Smooth color temperature transitions for hyprsunset.
+Candela is a small solar scheduler for
+[`hyprsunset`](https://wiki.hypr.land/Hypr-Ecosystem/hyprsunset/).
+Hyprsunset applies display color transforms; Candela decides *when* to use
+identity or a color temperature.
 
-## Features
+## Behavior
 
-- Automatic sunrise/sunset calculation based on location
-- Fixed schedule mode for explicit wakeup/bedtime times
-- Smooth easing transitions (linear, ease_in, ease_out, ease_in_out)
-- Simple TOML configuration
-- Environment variable overrides
-- UNIX philosophy: simple, composable, efficient
-- Optimized updates (only calls hyprctl when temperature changes)
+- Stable daylight uses exact `hyprsunset identity`.
+- Sunrise and sunset are calculated locally from latitude and longitude.
+- Morning and evening transitions can start, center, or end at their event.
+- The default morning transition ends at sunrise.
+- The default evening transition starts at sunset.
+- Automatic state is derived from the wall clock, so restart, suspend, and
+  missed-event recovery do not depend on saved transition state.
+- Display updates retry after IPC failure without blocking control commands.
 
-## Installation
+Candela and hyprsunset must not define competing schedules. Keep
+`~/.config/hypr/hyprsunset.conf` profile-free while Candela controls it.
 
-### From Source
+## Install
+
+The `candela` name on crates.io belongs to an unrelated project. Install this
+repository directly:
 
 ```bash
 git clone https://github.com/sxndmxn/candela
 cd candela
-cargo build --release
-cargo install --path .
+cargo install --path . --locked
+install -Dm644 systemd/candela.service \
+  ~/.config/systemd/user/candela.service
+install -Dm600 candela.toml ~/.config/candela/config.toml
+systemctl --user daemon-reload
+systemctl --user enable --now hyprsunset.service candela.service
 ```
 
-### From Crates.io
+The Cargo package is named `candela-hyprland`; the installed command remains
+`candela`.
 
-```bash
-cargo install candela
-```
-
-## Configuration
-
-Create a config file at `~/.config/candela/config.toml`:
+## Configure
 
 ```toml
 mode = "auto"
 
 [location]
-latitude = 48.516
-longitude = 9.12
-
-[schedule]
-wakeup = "07:00"
-bedtime = "22:00"
+latitude = 34.05
+longitude = -118.24
 
 [transition]
 duration_minutes = 120
+morning_anchor = "end"
+evening_anchor = "start"
 easing = "smooth"
 
 [temperature]
@@ -53,120 +58,50 @@ day = 6500
 night = 1500
 
 [daemon]
-tick_interval_seconds = 5
-optimize_updates = true
-status_update_interval = 1
+transition_tick_seconds = 5
+idle_tick_seconds = 30
+retry_seconds = 5
+status_file = "$XDG_RUNTIME_DIR/candela/status.json"
 ```
 
-### Configuration Options
+`mode = "fixed"` uses `[schedule].wakeup` and `[schedule].bedtime` instead of
+`[location]`. Irrelevant fields are not validated. Unknown fields, malformed
+environment overrides, invalid temperatures, and unreadable explicit config
+paths are errors.
 
-| Option | Description | Default |
-|--------|-------------|---------|
-| `mode` | `auto` or `fixed` | `auto` |
-| `location.latitude` | Latitude for sunrise/sunset | `0.0` |
-| `location.longitude` | Longitude for sunrise/sunset | `0.0` |
-| `schedule.wakeup` | Wake time (HH:MM) | `07:00` |
-| `schedule.bedtime` | Bed time (HH:MM) | `22:00` |
-| `transition.duration_minutes` | Total transition duration, centered on sunrise/sunset or wakeup/bedtime | `120` |
-| `transition.easing` | Easing function | `smooth` |
-| `temperature.day` | Day temperature (K) | `6500` |
-| `temperature.night` | Night temperature (K) | `1500` |
-| `daemon.tick_interval_seconds` | Update interval | `5` |
-| `daemon.optimize_updates` | Only call hyprctl when temp changes | `true` |
-| `daemon.status_update_interval` | Status file update frequency (0=every tick) | `1` |
+Supported easing values are `linear`, `ease_in`, `ease_out`, `ease_in_out`,
+`sine`, `smooth`, `smoother`, and `cubic_bezier(x1,y1,x2,y2)`.
 
-### Environment Variables
+Environment overrides use the `CANDELA_` prefix. Run `candela config` to print
+the validated effective configuration.
 
-All config options can be overridden via environment variables:
+## Use
 
 ```bash
-CANDELA_MODE=auto
-CANDELA_LATITUDE=48.516
-CANDELA_LONGITUDE=9.12
-CANDELA_DAY_TEMP=6500
-CANDELA_NIGHT_TEMP=1500
-CANDELA_TRANSITION_DURATION=120
-CANDELA_EASING=smooth
-CANDELA_TICK_INTERVAL=5
-CANDELA_OPTIMIZE_UPDATES=true
-CANDELA_STATUS_UPDATE_INTERVAL=1
+candela preview          # calculate current automatic state; change nothing
+candela now              # state successfully applied by the daemon
+candela status           # schedule, solar events, state, and last IPC error
+candela set 3000         # hold 3000K until resume or daemon restart
+candela identity         # hold identity until resume or daemon restart
+candela pause            # freeze the currently applied state
+candela resume           # return to the automatic schedule
 ```
 
-## Usage
+Add `--json` for machine-readable output. `--verbose` enables informational
+daemon logs; `--quiet` suppresses them. Commands use a private Unix socket in
+`$XDG_RUNTIME_DIR/candela`; the daemon also atomically publishes
+`status.json` there for bars and scripts.
+
+## Develop
 
 ```bash
-candela daemon    # Run the daemon (default)
-candela now       # Show current temperature
-candela status    # Show status (temp, phase, target, progress)
-candela set 3000  # Set temperature immediately
-candela pause     # Pause transition
-candela resume    # Resume transition
-candela config    # Print current config
+cargo fmt --all -- --check
+cargo test --all-targets --all-features --locked
+cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo build --release --locked
+cargo audit
+git diff --check
 ```
-
-### Status File
-
-The daemon writes status to `/tmp/candela.status`:
-
-```
-temp=5432
-phase=night
-target=1500
-progress=0.75
-```
-
-Use this for waybar integration:
-
-```json
-"custom/candela": {
-    "exec": "candela status",
-    "interval": 5,
-    "format": "{}K"
-}
-```
-
-Or simply:
-
-```bash
-watch -n 5 candela status
-```
-
-## Hyprland Integration
-
-Add to your `~/.config/hypr/hyprland.conf`:
-
-```hypr
-exec-once = candela daemon
-```
-
-Or as a systemd user service:
-
-```ini
-[Unit]
-Description=candela daemon
-After=graphical-session.target
-
-[Service]
-ExecStart=%h/.cargo/bin/candela daemon
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-```
-
-Then enable:
-
-```bash
-systemctl --user daemon-reload
-systemctl --user enable --now candela
-```
-
-## Optimization
-
-candela follows UNIX philosophy:
-- **Optimized updates**: By default, hyprctl is only called when the temperature actually changes
-- **Configurable status updates**: Control how often the status file is updated (0 = every tick, N = every N ticks)
-- **Simple status file**: Easy to parse with shell tools, suitable for waybar modules
 
 ## License
 

@@ -1,44 +1,32 @@
-# candela configuration
-# Smooth color temperature transitions for hyprsunset
-
-# Mode: "auto" (location-based sunrise/sunset) or "fixed" (fixed times)
+# Candela example configuration.
 mode = "auto"
 
 [location]
-# Your geographic coordinates
 latitude = 37.77
 longitude = -122.42
 
+# Used only when mode = "fixed".
 [schedule]
 wakeup = "07:00"
 bedtime = "22:00"
 
 [transition]
-# Total transition duration in minutes. Sunrise, sunset, wakeup, and bedtime
-# sit at the midpoint of the transition for a gradual F.lux-like ramp.
 duration_minutes = 120
-# Easing function for temperature transitions:
-#   linear    - constant rate, no smoothing
-#   ease_in   - starts slow, accelerates (quadratic)
-#   ease_out  - starts fast, decelerates (quadratic)
-#   ease_in_out - slow at both ends (quadratic)
-#   sine      - gentle S-curve using cosine, natural feel
-#   smooth    - Hermite smoothstep (3t^2 - 2t^3), best default
-#   smoother  - Perlin smootherstep (6t^5 - 15t^4 + 10t^3), ultra-smooth
-#   cubic_bezier(x1, y1, x2, y2) - custom curve, e.g. "cubic_bezier(0.25, 0.1, 0.25, 1.0)"
+# start: event begins the transition
+# center: event is the transition midpoint
+# end: event finishes the transition
+morning_anchor = "end"
+evening_anchor = "start"
 easing = "smooth"
 
 [temperature]
-# Color temperature in Kelvin
+# Day is the numeric endpoint used during transitions. Stable daylight uses
+# exact hyprsunset identity. Night is the stable nighttime temperature.
 day = 6500
 night = 1500
 
 [daemon]
-# How often to check/update (in seconds)
-tick_interval_seconds = 5
-# Only call hyprctl when temperature changes (UNIX: do less work)
-optimize_updates = true
-# How often to update status file (0 = every tick, N = every N ticks)
-status_update_interval = 1
-# State file for transition persistence (follows XDG cache spec)
-state_file = "~/.cache/candela/state.toml"
+transition_tick_seconds = 5
+idle_tick_seconds = 30
+retry_seconds = 5
+status_file = "$XDG_RUNTIME_DIR/candela/status.json"

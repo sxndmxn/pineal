@@ -1,67 +1,89 @@
+use crate::scheduler::DisplayState;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::thread;
-use std::time::Duration;
 
-const HYPRSUNSET_STARTUP_DELAY: Duration = Duration::from_millis(250);
+pub trait DisplayDriver {
+    /// Apply one complete display state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backing display service cannot accept it.
+    fn apply(&mut self, state: DisplayState) -> Result<(), DriverError>;
+}
 
-pub fn set_temperature(kelvin: u16) -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new("hyprctl")
-        .args(["hyprsunset", "temperature", &kelvin.to_string()])
-        .output()?;
+pub struct HyprsunsetDriver {
+    hyprctl: PathBuf,
+}
 
-    if !output.status.success() {
-        return Err(command_error("hyprctl hyprsunset temperature", &output).into());
+impl Default for HyprsunsetDriver {
+    fn default() -> Self {
+        Self::new("hyprctl")
     }
-
-    Ok(())
 }
 
-fn ensure_hyprland_available() -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new("hyprctl").arg("version").output()?;
-
-    if output.status.success() {
-        return Ok(());
+impl HyprsunsetDriver {
+    pub fn new(path: impl AsRef<Path>) -> Self {
+        Self {
+            hyprctl: path.as_ref().to_path_buf(),
+        }
     }
-
-    Err(format!(
-        "{}. Is candela running inside your Hyprland session with XDG_RUNTIME_DIR, WAYLAND_DISPLAY, and HYPRLAND_INSTANCE_SIGNATURE set?",
-        command_error("hyprctl version", &output)
-    )
-    .into())
 }
 
-fn is_hyprsunset_running() -> bool {
-    Command::new("pidof")
-        .arg("hyprsunset")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-pub fn ensure_hyprsunset_running() -> Result<(), Box<dyn std::error::Error>> {
-    ensure_hyprland_available()?;
-
-    if !is_hyprsunset_running() {
-        log::info!("Starting hyprsunset...");
-        Command::new("hyprsunset").spawn()?;
-        thread::sleep(HYPRSUNSET_STARTUP_DELAY);
+impl DisplayDriver for HyprsunsetDriver {
+    fn apply(&mut self, state: DisplayState) -> Result<(), DriverError> {
+        let mut command = Command::new(&self.hyprctl);
+        command.arg("hyprsunset");
+        match state {
+            DisplayState::Identity => {
+                command.arg("identity");
+            }
+            DisplayState::Temperature { kelvin } => {
+                command.args(["temperature", &kelvin.to_string()]);
+            }
+        }
+        let output = command.output().map_err(|error| {
+            DriverError::new(format!(
+                "cannot execute {}: {error}",
+                self.hyprctl.display()
+            ))
+        })?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(DriverError::new(command_error(
+                "hyprctl hyprsunset",
+                &output,
+            )))
+        }
     }
-    Ok(())
 }
+
+#[derive(Debug, Clone)]
+pub struct DriverError(String);
+
+impl DriverError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl fmt::Display for DriverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DriverError {}
 
 fn command_error(command: &str, output: &Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = stdout.trim();
-    let stderr = stderr.trim();
-
-    match (stdout.is_empty(), stderr.is_empty()) {
-        (true, true) => format!("{command} failed with status {}", output.status),
-        (false, true) => format!("{command} failed with status {}: {stdout}", output.status),
-        (true, false) => format!("{command} failed with status {}: {stderr}", output.status),
-        (false, false) => format!(
-            "{command} failed with status {}: stdout: {stdout}; stderr: {stderr}",
-            output.status
-        ),
-    }
+    let detail = match (stdout.trim(), stderr.trim()) {
+        ("", "") => String::new(),
+        (stdout, "") => format!(": {stdout}"),
+        ("", stderr) => format!(": {stderr}"),
+        (stdout, stderr) => format!(": stdout: {stdout}; stderr: {stderr}"),
+    };
+    format!("{command} failed with {}{detail}", output.status)
 }

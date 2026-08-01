@@ -1,8 +1,9 @@
-use serde::Deserialize;
-use serde::Serialize;
-use std::path::PathBuf;
+use crate::transition;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     #[default]
@@ -10,24 +11,33 @@ pub enum Mode {
     Fixed,
 }
 
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::Fixed => "fixed",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Anchor {
+    Start,
+    Center,
+    #[default]
+    End,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct Location {
     pub latitude: f64,
     pub longitude: f64,
 }
 
-impl Default for Location {
-    fn default() -> Self {
-        Self {
-            latitude: 0.0,
-            longitude: 0.0,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Schedule {
     pub wakeup: String,
     pub bedtime: String,
@@ -43,9 +53,11 @@ impl Default for Schedule {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Transition {
     pub duration_minutes: u32,
+    pub morning_anchor: Anchor,
+    pub evening_anchor: Anchor,
     pub easing: String,
 }
 
@@ -53,14 +65,17 @@ impl Default for Transition {
     fn default() -> Self {
         Self {
             duration_minutes: 120,
+            morning_anchor: Anchor::End,
+            evening_anchor: Anchor::Start,
             easing: "smooth".to_string(),
         }
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Temperature {
+    /// Numeric daylight endpoint used while interpolating to/from identity.
     pub day: u16,
     pub night: u16,
 }
@@ -75,144 +90,392 @@ impl Default for Temperature {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Daemon {
-    pub tick_interval_seconds: u64,
+    pub transition_tick_seconds: u64,
+    pub idle_tick_seconds: u64,
+    pub retry_seconds: u64,
     pub status_file: String,
-    pub optimize_updates: bool,
-    pub status_update_interval: u64,
-    pub state_file: String,
 }
 
 impl Default for Daemon {
     fn default() -> Self {
         Self {
-            tick_interval_seconds: 5,
-            status_file: "/tmp/candela.status".to_string(),
-            optimize_updates: true,
-            status_update_interval: 1,
-            state_file: "~/.cache/candela/state.toml".to_string(),
+            transition_tick_seconds: 5,
+            idle_tick_seconds: 30,
+            retry_seconds: 5,
+            status_file: "$XDG_RUNTIME_DIR/candela/status.json".to_string(),
         }
     }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub mode: Mode,
-    pub location: Location,
+    pub location: Option<Location>,
     pub schedule: Schedule,
     pub transition: Transition,
     pub temperature: Temperature,
     pub daemon: Daemon,
 }
 
+#[derive(Debug)]
+pub struct ConfigError(String);
+
+impl ConfigError {
+    fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Find the first Candela configuration in the documented search order.
+#[must_use]
 pub fn find_config() -> Option<PathBuf> {
-    let config_locations = [
-        PathBuf::from("candela.toml"),
-        dirs::config_dir()?.join("candela/config.toml"),
-        dirs::config_dir()?.join("candela.toml"),
-    ];
-
-    config_locations.into_iter().find(|path| path.exists())
+    let mut locations = Vec::with_capacity(3);
+    locations.push(PathBuf::from("candela.toml"));
+    if let Some(config_dir) = dirs::config_dir() {
+        locations.push(config_dir.join("candela/config.toml"));
+        locations.push(config_dir.join("candela.toml"));
+    }
+    locations.into_iter().find(|path| path.is_file())
 }
 
-pub fn load(path: Option<&str>) -> Config {
-    let mut config: Config = path.map_or_else(Config::default, |p| {
-        let content = std::fs::read_to_string(p).unwrap_or_default();
-        toml::from_str(&content).unwrap_or_else(|e| {
-            log::warn!("Error parsing config: {e}");
-            Config::default()
-        })
-    });
-
-    // Apply defaults for any missing or empty daemon fields
-    if config.daemon.tick_interval_seconds == 0 {
-        config.daemon.tick_interval_seconds = 5;
-    }
-    if config.daemon.status_file.is_empty() {
-        config.daemon.status_file = "/tmp/candela.status".to_string();
-    }
-    if config.daemon.state_file.is_empty() {
-        config.daemon.state_file = "~/.cache/candela/state.toml".to_string();
+impl Config {
+    /// Load and validate a configuration file plus environment overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file cannot be read, parsed, or validated.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let content = std::fs::read_to_string(path).map_err(|error| {
+            ConfigError::new(format!("cannot read config {}: {error}", path.display()))
+        })?;
+        let mut config: Self = toml::from_str(&content).map_err(|error| {
+            ConfigError::new(format!("cannot parse config {}: {error}", path.display()))
+        })?;
+        config.apply_env()?;
+        config.validate()?;
+        Ok(config)
     }
 
-    apply_env(&mut config);
-    config
+    /// Discover or use an explicit configuration path, then load it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no configuration exists or loading fails.
+    pub fn load_discovered(explicit: Option<&Path>) -> Result<(Self, PathBuf), ConfigError> {
+        let path = explicit
+            .map(Path::to_path_buf)
+            .or_else(find_config)
+            .ok_or_else(|| {
+                ConfigError::new(
+                    "no config found; create ~/.config/candela/config.toml or pass --config",
+                )
+            })?;
+        Ok((Self::load(&path)?, path))
+    }
+
+    /// Validate mode-specific and shared configuration invariants.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of the first invalid setting.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        match self.mode {
+            Mode::Auto => {
+                let location = self.location.as_ref().ok_or_else(|| {
+                    ConfigError::new("auto mode requires [location] latitude and longitude")
+                })?;
+                if !location.latitude.is_finite()
+                    || !location.longitude.is_finite()
+                    || !(-90.0..=90.0).contains(&location.latitude)
+                    || !(-180.0..=180.0).contains(&location.longitude)
+                {
+                    return Err(ConfigError::new(format!(
+                        "invalid coordinates: latitude={} longitude={}",
+                        location.latitude, location.longitude
+                    )));
+                }
+            }
+            Mode::Fixed => {
+                parse_clock("wakeup", &self.schedule.wakeup)?;
+                parse_clock("bedtime", &self.schedule.bedtime)?;
+                if self.schedule.wakeup == self.schedule.bedtime {
+                    return Err(ConfigError::new("wakeup and bedtime must differ"));
+                }
+            }
+        }
+
+        if self.transition.duration_minutes > 720 {
+            return Err(ConfigError::new(
+                "transition.duration_minutes must be between 0 and 720",
+            ));
+        }
+        transition::validate_easing(&self.transition.easing)
+            .map_err(|error| ConfigError::new(format!("invalid transition.easing: {error}")))?;
+
+        for (name, kelvin) in [
+            ("temperature.day", self.temperature.day),
+            ("temperature.night", self.temperature.night),
+        ] {
+            validate_temperature(name, kelvin)?;
+        }
+        if self.temperature.night >= self.temperature.day {
+            return Err(ConfigError::new(
+                "temperature.night must be lower than temperature.day",
+            ));
+        }
+
+        for (name, seconds) in [
+            (
+                "daemon.transition_tick_seconds",
+                self.daemon.transition_tick_seconds,
+            ),
+            ("daemon.idle_tick_seconds", self.daemon.idle_tick_seconds),
+            ("daemon.retry_seconds", self.daemon.retry_seconds),
+        ] {
+            if seconds == 0 || seconds > 3600 {
+                return Err(ConfigError::new(format!(
+                    "{name} must be between 1 and 3600"
+                )));
+            }
+        }
+        if self.daemon.status_file.trim().is_empty() {
+            return Err(ConfigError::new("daemon.status_file must not be empty"));
+        }
+        Ok(())
+    }
+
+    fn apply_env(&mut self) -> Result<(), ConfigError> {
+        if let Some(value) = env("CANDELA_MODE")? {
+            self.mode = match value.to_ascii_lowercase().as_str() {
+                "auto" => Mode::Auto,
+                "fixed" => Mode::Fixed,
+                _ => return Err(ConfigError::new("CANDELA_MODE must be auto or fixed")),
+            };
+        }
+
+        let latitude = env("CANDELA_LATITUDE")?
+            .map(|value| parse_env("CANDELA_LATITUDE", &value))
+            .transpose()?;
+        let longitude = env("CANDELA_LONGITUDE")?
+            .map(|value| parse_env("CANDELA_LONGITUDE", &value))
+            .transpose()?;
+        match (self.location.as_mut(), latitude, longitude) {
+            (Some(location), latitude, longitude) => {
+                if let Some(latitude) = latitude {
+                    location.latitude = latitude;
+                }
+                if let Some(longitude) = longitude {
+                    location.longitude = longitude;
+                }
+            }
+            (None, Some(latitude), Some(longitude)) => {
+                self.location = Some(Location {
+                    latitude,
+                    longitude,
+                });
+            }
+            (None, None, None) => {}
+            (None, _, _) => {
+                return Err(ConfigError::new(
+                    "CANDELA_LATITUDE and CANDELA_LONGITUDE must be set together when [location] is absent",
+                ));
+            }
+        }
+        if let Some(value) = env("CANDELA_DAY_TEMP")? {
+            self.temperature.day = parse_env("CANDELA_DAY_TEMP", &value)?;
+        }
+        if let Some(value) = env("CANDELA_NIGHT_TEMP")? {
+            self.temperature.night = parse_env("CANDELA_NIGHT_TEMP", &value)?;
+        }
+        if let Some(value) = env("CANDELA_TRANSITION_DURATION")? {
+            self.transition.duration_minutes = parse_env("CANDELA_TRANSITION_DURATION", &value)?;
+        }
+        if let Some(value) = env("CANDELA_EASING")? {
+            self.transition.easing = value;
+        }
+        if let Some(value) = env("CANDELA_MORNING_ANCHOR")? {
+            self.transition.morning_anchor = parse_anchor("CANDELA_MORNING_ANCHOR", &value)?;
+        }
+        if let Some(value) = env("CANDELA_EVENING_ANCHOR")? {
+            self.transition.evening_anchor = parse_anchor("CANDELA_EVENING_ANCHOR", &value)?;
+        }
+        if let Some(value) = env("CANDELA_WAKEUP")? {
+            self.schedule.wakeup = value;
+        }
+        if let Some(value) = env("CANDELA_BEDTIME")? {
+            self.schedule.bedtime = value;
+        }
+        if let Some(value) = env("CANDELA_TRANSITION_TICK")? {
+            self.daemon.transition_tick_seconds = parse_env("CANDELA_TRANSITION_TICK", &value)?;
+        }
+        if let Some(value) = env("CANDELA_IDLE_TICK")? {
+            self.daemon.idle_tick_seconds = parse_env("CANDELA_IDLE_TICK", &value)?;
+        }
+        if let Some(value) = env("CANDELA_RETRY_SECONDS")? {
+            self.daemon.retry_seconds = parse_env("CANDELA_RETRY_SECONDS", &value)?;
+        }
+        if let Some(value) = env("CANDELA_STATUS_FILE")? {
+            self.daemon.status_file = value;
+        }
+        Ok(())
+    }
 }
 
-fn apply_env(config: &mut Config) {
-    if let Ok(val) = std::env::var("CANDELA_MODE") {
-        match val.to_lowercase().as_str() {
-            "auto" => config.mode = Mode::Auto,
-            "fixed" => config.mode = Mode::Fixed,
-            _ => {}
+pub(crate) fn validate_temperature(name: &str, kelvin: u16) -> Result<(), ConfigError> {
+    if !(1_000..=20_000).contains(&kelvin) {
+        return Err(ConfigError::new(format!(
+            "{name} must be between 1000K and 20000K"
+        )));
+    }
+    Ok(())
+}
+
+/// Expand supported home and runtime-directory prefixes in a private path.
+///
+/// # Errors
+///
+/// Returns an error if the required home or runtime directory is unavailable.
+pub fn expand_path(path: &str) -> Result<PathBuf, ConfigError> {
+    if path == "~" {
+        return dirs::home_dir().ok_or_else(|| ConfigError::new("home directory is unavailable"));
+    }
+    if let Some(relative) = path.strip_prefix("~/") {
+        return dirs::home_dir()
+            .map(|base| base.join(relative))
+            .ok_or_else(|| ConfigError::new("home directory is unavailable"));
+    }
+    if path == "$XDG_RUNTIME_DIR" || path == "${XDG_RUNTIME_DIR}" {
+        return runtime_dir();
+    }
+    if let Some(relative) = path
+        .strip_prefix("$XDG_RUNTIME_DIR/")
+        .or_else(|| path.strip_prefix("${XDG_RUNTIME_DIR}/"))
+    {
+        return runtime_dir().map(|base| base.join(relative));
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn runtime_dir() -> Result<PathBuf, ConfigError> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| ConfigError::new("XDG_RUNTIME_DIR is unavailable"))
+}
+
+fn env(name: &str) -> Result<Option<String>, ConfigError> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(ConfigError::new(format!("invalid {name}: {error}"))),
+    }
+}
+
+fn parse_env<T>(name: &str, value: &str) -> Result<T, ConfigError>
+where
+    T: std::str::FromStr,
+    T::Err: fmt::Display,
+{
+    value
+        .parse()
+        .map_err(|error| ConfigError::new(format!("invalid {name}: {error}")))
+}
+
+fn parse_anchor(name: &str, value: &str) -> Result<Anchor, ConfigError> {
+    match value.to_ascii_lowercase().as_str() {
+        "start" => Ok(Anchor::Start),
+        "center" => Ok(Anchor::Center),
+        "end" => Ok(Anchor::End),
+        _ => Err(ConfigError::new(format!(
+            "{name} must be start, center, or end"
+        ))),
+    }
+}
+
+fn parse_clock(name: &str, value: &str) -> Result<chrono::NaiveTime, ConfigError> {
+    chrono::NaiveTime::parse_from_str(value, "%H:%M")
+        .map_err(|error| ConfigError::new(format!("invalid {name} time {value:?}: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::field_reassign_with_default,
+        reason = "tests mutate one setting at a time to isolate validation behavior"
+    )]
+
+    use super::*;
+
+    fn auto_config() -> Config {
+        Config {
+            location: Some(Location {
+                latitude: 34.05,
+                longitude: -118.24,
+            }),
+            ..Config::default()
         }
     }
 
-    if let Ok(val) = std::env::var("CANDELA_LATITUDE") {
-        if let Ok(lat) = val.parse() {
-            config.location.latitude = lat;
-        }
+    #[test]
+    fn auto_requires_location() {
+        assert!(Config::default().validate().is_err());
     }
 
-    if let Ok(val) = std::env::var("CANDELA_LONGITUDE") {
-        if let Ok(lon) = val.parse() {
-            config.location.longitude = lon;
-        }
+    #[test]
+    fn auto_ignores_invalid_fixed_times() {
+        let mut config = auto_config();
+        config.schedule.wakeup = "not-a-time".to_string();
+        assert!(config.validate().is_ok());
     }
 
-    if let Ok(val) = std::env::var("CANDELA_DAY_TEMP") {
-        if let Ok(temp) = val.parse() {
-            config.temperature.day = temp;
-        }
+    #[test]
+    fn fixed_does_not_require_location() {
+        let mut config = Config::default();
+        config.mode = Mode::Fixed;
+        assert!(config.validate().is_ok());
     }
 
-    if let Ok(val) = std::env::var("CANDELA_NIGHT_TEMP") {
-        if let Ok(temp) = val.parse() {
-            config.temperature.night = temp;
-        }
+    #[test]
+    fn invalid_temperature_is_rejected() {
+        let mut config = auto_config();
+        config.temperature.night = 500;
+        assert!(config.validate().is_err());
     }
 
-    if let Ok(val) = std::env::var("CANDELA_TRANSITION_DURATION") {
-        if let Ok(dur) = val.parse() {
-            config.transition.duration_minutes = dur;
-        }
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let result = toml::from_str::<Config>("mode = 'fixed'\nunknown = true\n");
+        assert!(result.is_err());
     }
 
-    if let Ok(val) = std::env::var("CANDELA_EASING") {
-        config.transition.easing = val;
+    #[test]
+    fn expands_runtime_path() {
+        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+            return;
+        };
+        assert_eq!(
+            expand_path("$XDG_RUNTIME_DIR/candela/status.json").ok(),
+            Some(PathBuf::from(runtime).join("candela/status.json"))
+        );
     }
 
-    if let Ok(val) = std::env::var("CANDELA_TICK_INTERVAL") {
-        if let Ok(interval) = val.parse() {
-            config.daemon.tick_interval_seconds = interval;
-        }
-    }
-
-    if let Ok(val) = std::env::var("CANDELA_STATUS_FILE") {
-        config.daemon.status_file = val;
-    }
-
-    if let Ok(val) = std::env::var("CANDELA_WAKEUP") {
-        config.schedule.wakeup = val;
-    }
-
-    if let Ok(val) = std::env::var("CANDELA_BEDTIME") {
-        config.schedule.bedtime = val;
-    }
-
-    if let Ok(val) = std::env::var("CANDELA_OPTIMIZE_UPDATES") {
-        config.daemon.optimize_updates = val.to_lowercase() != "false";
-    }
-
-    if let Ok(val) = std::env::var("CANDELA_STATUS_UPDATE_INTERVAL") {
-        if let Ok(interval) = val.parse() {
-            config.daemon.status_update_interval = interval;
-        }
-    }
-
-    if let Ok(val) = std::env::var("CANDELA_STATE_FILE") {
-        config.daemon.state_file = val;
+    #[test]
+    fn missing_explicit_config_is_an_error() {
+        let path = std::env::temp_dir().join(format!(
+            "candela-missing-config-{}-{}.toml",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        assert!(Config::load(&path).is_err());
     }
 }

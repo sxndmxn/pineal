@@ -1,408 +1,195 @@
 #![allow(
     clippy::print_stdout,
-    reason = "CLI binary produces user-facing output"
+    clippy::print_stderr,
+    clippy::exit,
+    reason = "the CLI writes requested data to stdout and diagnostics to stderr"
 )]
-#![allow(clippy::print_stderr, reason = "CLI binary reports errors to stderr")]
-#![allow(clippy::exit, reason = "CLI binary uses process::exit for error codes")]
 
+use candela_hyprland::config::{expand_path, Config};
+use candela_hyprland::daemon;
+use candela_hyprland::protocol::{self, ControlRequest};
+use candela_hyprland::scheduler::{ScheduleSnapshot, Scheduler};
+use candela_hyprland::status::Status;
+use candela_hyprland::HyprsunsetDriver;
 use clap::{Parser, Subcommand};
-use std::fs;
-use std::process;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
-
-mod config;
-mod hyprctl;
-mod scheduler;
-mod state;
-mod transition;
+use std::error::Error;
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "candela")]
-#[command(author = "candela developers")]
-#[command(version)]
-#[command(about = "Smooth color temperature transitions for hyprsunset", long_about = None)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "CLI flags are inherently boolean"
+#[command(
+    version,
+    about = "Solar-aware color temperature control for hyprsunset"
 )]
 struct Args {
     #[command(subcommand)]
-    command: Option<Commands>,
+    command: Option<Command>,
 
     #[arg(short, long, global = true)]
-    config: Option<String>,
-
-    #[arg(short, long, global = true)]
-    verbose: bool,
+    config: Option<PathBuf>,
 
     #[arg(long, global = true)]
     json: bool,
 
-    #[arg(short, long, global = true)]
-    quiet: bool,
+    #[arg(short, long, global = true, conflicts_with = "quiet")]
+    verbose: bool,
 
-    #[arg(long, global = true)]
-    dry_run: bool,
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
 }
 
 #[derive(Subcommand, Debug)]
-enum Commands {
+enum Command {
+    /// Run the solar controller.
     Daemon,
+    /// Calculate the current automatic state without changing the display.
+    Preview,
+    /// Print the state last applied by the daemon.
     Now,
+    /// Print complete daemon and solar status.
     Status,
+    /// Hold a manual color temperature until `resume`.
     Set { temperature: u16 },
+    /// Hold exact unmodified output until `resume`.
+    Identity,
+    /// Freeze the currently applied state.
     Pause,
+    /// Clear manual/paused state and resume the solar schedule.
     Resume,
+    /// Print the validated effective configuration.
     Config,
 }
 
-fn read_status_file(path: &str) -> (u16, String, u16, f64) {
-    let content = fs::read_to_string(path).unwrap_or_default();
-    let mut temp = 0;
-    let mut phase = "unknown".to_string();
-    let mut target = 0;
-    let mut progress = 0.0;
-
-    for line in content.lines() {
-        if let Some(val) = line.strip_prefix("temp=") {
-            if let Ok(t) = val.parse() {
-                temp = t;
-            }
-        } else if let Some(val) = line.strip_prefix("phase=") {
-            phase = val.to_string();
-        } else if let Some(val) = line.strip_prefix("target=") {
-            if let Ok(t) = val.parse() {
-                target = t;
-            }
-        } else if let Some(val) = line.strip_prefix("progress=") {
-            if let Ok(p) = val.parse() {
-                progress = p;
-            }
-        }
-    }
-
-    (temp, phase, target, progress)
-}
-
 fn main() {
-    env_logger::init();
-
     let args = Args::parse();
-
-    let config_path = args
-        .config
-        .clone()
-        .or_else(|| config::find_config().map(|p| p.to_string_lossy().into_owned()));
-
-    let config = config::load(config_path.as_deref());
-
-    match args.command {
-        Some(Commands::Daemon) | None => {
-            if let Err(e) = run_daemon(&config, args.dry_run, args.quiet) {
-                eprintln!("Daemon error: {e}");
-                process::exit(1);
-            }
-        }
-        Some(Commands::Now) => {
-            let (temp, _, _, _) = read_status_file(&config.daemon.status_file);
-            if args.json {
-                println!(r#"{{"temp":{temp}}}"#);
-            } else {
-                println!("{temp}K");
-            }
-        }
-        Some(Commands::Status) => {
-            let (temp, phase, target, progress) = read_status_file(&config.daemon.status_file);
-
-            if args.json {
-                println!(
-                    r#"{{"temp":{temp},"phase":"{phase}","target":{target},"progress":{progress:.2}}}"#,
-                );
-            } else {
-                println!("temp={temp}");
-                println!("phase={phase}");
-                println!("target={target}");
-                println!("progress={progress:.2}");
-            }
-        }
-        Some(Commands::Set { temperature }) => {
-            if !args.quiet {
-                println!("Setting temperature to {temperature}K");
-            }
-            if !args.dry_run {
-                if let Err(e) = hyprctl::set_temperature(temperature) {
-                    eprintln!("Failed to set temperature: {e}");
-                    process::exit(1);
-                }
-                let state_file = state::expand_path(&config.daemon.state_file);
-                if let Some(ref p) = state_file {
-                    let _ = fs::remove_file(p);
-                }
-                let status = format!(
-                    "temp={temperature}\nphase=manual\ntarget={temperature}\nprogress=1.00\n",
-                );
-                let _ = fs::write(&config.daemon.status_file, status);
-            }
-        }
-        Some(Commands::Pause) => {
-            let control_file = control_file_from_status(&config.daemon.status_file);
-            let _ = fs::write(&control_file, "pause\n");
-            if !args.quiet {
-                println!("Paused");
-            }
-        }
-        Some(Commands::Resume) => {
-            let control_file = control_file_from_status(&config.daemon.status_file);
-            let _ = fs::write(&control_file, "resume\n");
-            if !args.quiet {
-                println!("Resumed");
-            }
-        }
-        Some(Commands::Config) => {
-            if args.json {
-                match serde_json::to_string(&config) {
-                    Ok(json) => println!("{json}"),
-                    Err(e) => {
-                        eprintln!("Failed to serialize config: {e}");
-                        process::exit(1);
-                    }
-                }
-            } else {
-                match toml::to_string_pretty(&config) {
-                    Ok(toml) => println!("{toml}"),
-                    Err(e) => {
-                        eprintln!("Failed to serialize config: {e}");
-                        process::exit(1);
-                    }
-                }
-            }
-        }
+    init_logging(&args);
+    if let Err(error) = run(args) {
+        eprintln!("candela: {error}");
+        std::process::exit(1);
     }
 }
 
-fn control_file_from_status(status_file: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(status_file).with_extension("control")
-}
-
-const fn should_set_temperature(
-    optimize_updates: bool,
-    last_sent: Option<u16>,
-    current: u16,
-) -> bool {
-    if !optimize_updates {
-        return true;
-    }
-
-    match last_sent {
-        Some(prev) => prev != current,
-        None => true,
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "daemon loop is inherently sequential"
-)]
-fn run_daemon(
-    config: &config::Config,
-    dry_run: bool,
-    quiet: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if !quiet {
-        log::info!("Starting candela daemon");
-    }
-
-    hyprctl::ensure_hyprsunset_running()?;
-
-    if !quiet {
-        log::info!("Mode: {:?}", config.mode);
-    }
-
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_clone = shutdown.clone();
-    let paused = Arc::new(AtomicBool::new(false));
-
-    let result = ctrlc::set_handler(move || {
-        shutdown_clone.store(true, Ordering::SeqCst);
-    });
-
-    let control_file = control_file_from_status(&config.daemon.status_file);
-    let status_file = std::path::PathBuf::from(&config.daemon.status_file);
-    let state_file = config.daemon.state_file.clone();
-
-    let scheduler = scheduler::Schedule::new(config.clone())
-        .map_err(|e| format!("Invalid schedule configuration: {e}"))?;
-
-    let initial_temp = if config.mode == config::Mode::Auto || config.mode == config::Mode::Fixed {
-        let target_temp = scheduler.target_temperature();
-
-        state::State::load(&state_file).map_or(target_temp, |saved_state| {
-            let max_age = u64::from(config.transition.duration_minutes) * 60 * 2;
-            if saved_state.age_seconds() < max_age {
-                log::info!("Resuming transition from saved state");
-                state::calculate_temperature_from_state(
-                    &saved_state,
-                    u64::from(config.transition.duration_minutes) * 60,
-                    &config.transition.easing,
-                )
+fn run(args: Args) -> Result<(), Box<dyn Error>> {
+    let (config, path) = Config::load_discovered(args.config.as_deref())?;
+    match args.command.unwrap_or(Command::Daemon) {
+        Command::Daemon => daemon::run(&config, HyprsunsetDriver::default())?,
+        Command::Preview => {
+            let snapshot = Scheduler::new(config)?.snapshot(chrono::Local::now())?;
+            print_preview(&snapshot, args.json)?;
+        }
+        Command::Now => {
+            let status = daemon_request(&config, ControlRequest::Status)?;
+            if let Some(error) = status.last_error {
+                return Err(format!("display state is stale: {error}").into());
+            }
+            let applied = status
+                .applied
+                .ok_or("daemon has not successfully applied a display state")?;
+            if args.json {
+                println!("{}", serde_json::to_string(&applied)?);
             } else {
-                log::info!("Saved state too old, calculating fresh");
-                target_temp
-            }
-        })
-    } else {
-        config.temperature.day
-    };
-
-    let mut transition = transition::Transition::new_with_temp(config.clone(), initial_temp);
-
-    let tick_interval = Duration::from_secs(config.daemon.tick_interval_seconds);
-
-    let mut tick_count = 0;
-    let status_update_interval = if config.daemon.status_update_interval == 0 {
-        1
-    } else {
-        config.daemon.status_update_interval
-    };
-
-    let mut last_set_temperature: Option<u16> = None;
-
-    loop {
-        if let Ok(content) = fs::read_to_string(&control_file) {
-            for line in content.lines() {
-                match line.trim() {
-                    "pause" => {
-                        paused.store(true, Ordering::SeqCst);
-                    }
-                    "resume" => {
-                        paused.store(false, Ordering::SeqCst);
-                    }
-                    _ => {}
-                }
-            }
-            let _ = fs::write(&control_file, "");
-        }
-
-        if shutdown.load(Ordering::SeqCst) {
-            if !dry_run {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                let start = transition.transition_start_timestamp();
-                let elapsed = now.saturating_sub(start);
-
-                let state = state::State {
-                    transition_start_temp: transition.transition_start_temp(),
-                    transition_start_timestamp: start,
-                    elapsed_seconds: elapsed,
-                    target_temp: transition.target_temperature(),
-                };
-                let _ = state.save(&state_file);
-            }
-            break;
-        }
-
-        if paused.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-
-        let now = chrono::Local::now();
-        let phase = scheduler.current_phase_at(now);
-        let target_temp = match phase {
-            scheduler::Phase::Day | scheduler::Phase::TransitioningToDay => config.temperature.day,
-            scheduler::Phase::Night | scheduler::Phase::TransitioningToNight => {
-                config.temperature.night
-            }
-        };
-
-        if let Some(window) = scheduler.transition_window_at(now) {
-            let elapsed = now.signed_duration_since(window.start);
-            let elapsed = elapsed.to_std().unwrap_or_default();
-            transition.align_with_schedule(window.start_temp, window.target_temp, elapsed);
-        } else {
-            transition.update(target_temp);
-        }
-
-        let temp = transition.current_temperature();
-        let target = transition.target_temperature();
-        let progress = transition.progress();
-
-        if !quiet {
-            log::info!("Phase: {phase:?}, Temp: {temp}, Target: {target}, Progress: {progress:.2}",);
-        }
-
-        if !dry_run {
-            if should_set_temperature(config.daemon.optimize_updates, last_set_temperature, temp) {
-                if let Err(e) = hyprctl::set_temperature(temp) {
-                    log::error!("Error setting temperature: {e}");
-                } else {
-                    last_set_temperature = Some(temp);
-                    log::info!("Set temperature to {temp}");
-                }
-            }
-
-            tick_count += 1;
-            if tick_count >= status_update_interval {
-                tick_count = 0;
-                let status = format!(
-                    "temp={temp}\nphase={phase}\ntarget={target}\nprogress={progress:.2}\n",
-                    phase = phase.as_str(),
-                );
-                let _ = fs::write(&status_file, status);
+                println!("{applied}");
             }
         }
-
-        let sleep_duration = match phase {
-            scheduler::Phase::Day | scheduler::Phase::Night => scheduler
-                .next_transition_start(now)
-                .and_then(|next| (next - now).to_std().ok())
-                .map_or(tick_interval, |d| d.min(Duration::from_secs(3600))),
-            scheduler::Phase::TransitioningToNight | scheduler::Phase::TransitioningToDay => {
-                tick_interval
+        Command::Status => {
+            let status = daemon_request(&config, ControlRequest::Status)?;
+            print_status(&status, args.json)?;
+        }
+        Command::Set { temperature } => {
+            let status = daemon_request(&config, ControlRequest::SetTemperature(temperature))?;
+            print_status(&status, args.json)?;
+        }
+        Command::Identity => {
+            let status = daemon_request(&config, ControlRequest::Identity)?;
+            print_status(&status, args.json)?;
+        }
+        Command::Pause => {
+            let status = daemon_request(&config, ControlRequest::Pause)?;
+            print_status(&status, args.json)?;
+        }
+        Command::Resume => {
+            let status = daemon_request(&config, ControlRequest::Resume)?;
+            print_status(&status, args.json)?;
+        }
+        Command::Config => {
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&config)?);
+            } else {
+                println!("# {}\n{}", path.display(), toml::to_string_pretty(&config)?);
             }
-        };
-
-        let deadline = std::time::Instant::now() + sleep_duration;
-        loop {
-            if shutdown.load(Ordering::SeqCst) {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            thread::sleep(remaining.min(tick_interval));
         }
     }
-
-    if let Err(e) = result {
-        log::error!("Error setting signal handler: {e}");
-    }
-
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::should_set_temperature;
+fn daemon_request(config: &Config, request: ControlRequest) -> Result<Status, Box<dyn Error>> {
+    let status_path = expand_path(&config.daemon.status_file)?;
+    let socket = daemon::control_socket_path(&status_path);
+    Ok(protocol::request(&socket, request)?)
+}
 
-    #[test]
-    fn optimize_skips_same_temperature() {
-        assert!(!should_set_temperature(true, Some(2000), 2000));
+fn print_preview(snapshot: &ScheduleSnapshot, json: bool) -> Result<(), Box<dyn Error>> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(snapshot)?);
+    } else {
+        println!("phase={}", snapshot.phase);
+        println!("desired={}", snapshot.desired);
+        println!("target={}", snapshot.target);
+        println!("progress={:.3}", snapshot.progress);
+        print_time("sunrise", snapshot.sunrise.as_ref());
+        print_time("sunset", snapshot.sunset.as_ref());
+        print_time("wakeup", snapshot.wakeup.as_ref());
+        print_time("bedtime", snapshot.bedtime.as_ref());
+        print_time("transition_start", snapshot.transition_start.as_ref());
+        print_time("transition_end", snapshot.transition_end.as_ref());
+        print_time("next_transition", snapshot.next_transition.as_ref());
     }
+    Ok(())
+}
 
-    #[test]
-    fn optimize_sets_when_temperature_changes() {
-        assert!(should_set_temperature(true, Some(2000), 2100));
+fn print_status(status: &Status, json: bool) -> Result<(), Box<dyn Error>> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(status)?);
+        return Ok(());
     }
+    println!("mode={}", status.mode);
+    println!("phase={}", status.phase);
+    println!("desired={}", status.desired);
+    println!(
+        "applied={}",
+        status
+            .applied
+            .map_or_else(|| "unknown".to_string(), |state| state.to_string())
+    );
+    println!("target={}", status.target);
+    println!("progress={:.3}", status.progress);
+    println!("override={}", status.override_mode);
+    print_time("sunrise", status.sunrise.as_ref());
+    print_time("sunset", status.sunset.as_ref());
+    print_time("wakeup", status.wakeup.as_ref());
+    print_time("bedtime", status.bedtime.as_ref());
+    print_time("transition_start", status.transition_start.as_ref());
+    print_time("transition_end", status.transition_end.as_ref());
+    print_time("next_transition", status.next_transition.as_ref());
+    println!("updated_at={}", status.updated_at.to_rfc3339());
+    if let Some(error) = &status.last_error {
+        println!("error={error}");
+    }
+    Ok(())
+}
 
-    #[test]
-    fn always_sets_when_optimization_disabled() {
-        assert!(should_set_temperature(false, Some(2000), 2000));
+fn print_time(label: &str, value: Option<&chrono::DateTime<chrono::Local>>) {
+    if let Some(value) = value {
+        println!("{label}={}", value.to_rfc3339());
     }
+}
+
+fn init_logging(args: &Args) {
+    let default = if args.quiet {
+        "off"
+    } else if args.verbose {
+        "info"
+    } else {
+        "warn"
+    };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default)).init();
 }

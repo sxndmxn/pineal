@@ -1,0 +1,21 @@
+[Unit]
+Description=Solar-aware color temperature control for hyprsunset
+Documentation=https://github.com/sxndmxn/candela
+Requires=hyprsunset.service
+After=graphical-session.target hyprsunset.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/candela --config %h/.config/candela/config.toml daemon
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=candela
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=graphical-session.target
