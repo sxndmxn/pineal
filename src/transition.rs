@@ -29,7 +29,7 @@ pub fn apply_easing(progress: f64, easing: &str) -> f64 {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "validated Kelvin endpoints and clamped easing keep the rounded result in u16"
+    reason = "validated VCP endpoints and clamped easing keep the rounded result in u16"
 )]
 pub fn interpolate(start: u16, end: u16, progress: f64, easing: &str) -> u16 {
     let eased = apply_easing(progress, easing);

@@ -10,6 +10,10 @@ longitude = -122.42
 wakeup = "07:00"
 bedtime = "22:00"
 
+[monitor]
+# Display number reported by `ddcutil detect`.
+display = 1
+
 [transition]
 duration_minutes = 120
 # start: event begins the transition
@@ -19,11 +23,17 @@ morning_anchor = "end"
 evening_anchor = "start"
 easing = "smooth"
 
-[temperature]
-# Day is the numeric endpoint used during transitions. Stable daylight uses
-# exact hyprsunset identity. Night is the stable nighttime temperature.
-day = 6500
-night = 1500
+# Raw DDC/CI values. Confirm the supported maxima with:
+# ddcutil getvcp --display 1 10 18 1A
+[day]
+brightness = 50
+green = 100
+blue = 100
+
+[night]
+brightness = 5
+green = 0
+blue = 0
 
 [daemon]
 transition_tick_seconds = 5

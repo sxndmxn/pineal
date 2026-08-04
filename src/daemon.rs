@@ -1,6 +1,6 @@
 use crate::config::{expand_path, Config};
 use crate::controller::Controller;
-use crate::hyprctl::DisplayDriver;
+use crate::ddcutil::DisplayDriver;
 use crate::protocol::{ControlRequest, ControlResponse};
 use crate::scheduler::{Phase, Scheduler};
 use crate::status::Status;
@@ -148,12 +148,18 @@ fn handle_stream<D: DisplayDriver>(
     controller: &mut Controller<D>,
     status_path: &Path,
 ) -> Result<Status, DaemonError> {
-    stream
-        .set_nonblocking(false)
-        .map_err(|error| DaemonError::new(format!("cannot configure client socket: {error}")))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|error| DaemonError::new(format!("cannot configure client timeout: {error}")))?;
+    if let Err(error) = stream.set_nonblocking(false) {
+        log::warn!("cannot configure disconnected control client: {error}");
+        return controller
+            .status(Local::now())
+            .map_err(|error| DaemonError::new(error.to_string()));
+    }
+    if let Err(error) = stream.set_read_timeout(Some(Duration::from_secs(2))) {
+        log::warn!("cannot configure disconnected control client timeout: {error}");
+        return controller
+            .status(Local::now())
+            .map_err(|error| DaemonError::new(error.to_string()));
+    }
     let mut input = String::new();
     let response = match stream.read_to_string(&mut input) {
         Ok(_) => match ControlRequest::parse(&input) {
@@ -278,7 +284,7 @@ mod tests {
 
     use super::*;
     use crate::config::Mode;
-    use crate::hyprctl::DriverError;
+    use crate::ddcutil::DriverError;
     use crate::protocol;
     use crate::scheduler::DisplayState;
     use std::sync::Mutex;
@@ -314,10 +320,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("system time")
             .as_nanos();
-        std::env::temp_dir().join(format!(
-            "circadian-plus-test-{}-{nonce}",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("cp-{}-{nonce:x}", std::process::id()))
+    }
+
+    const fn manual_state() -> DisplayState {
+        DisplayState {
+            brightness: 12,
+            green: 34,
+            blue: 56,
+        }
     }
 
     fn wait_for_daemon(socket: &Path) {
@@ -363,25 +374,22 @@ mod tests {
         wait_for_daemon(&socket_path);
         let initial = protocol::request(&socket_path, ControlRequest::Status)
             .expect("status request succeeds");
-        assert_eq!(initial.desired, DisplayState::Identity);
+        let automatic = initial.desired;
 
-        let manual = protocol::request(&socket_path, ControlRequest::SetTemperature(3000))
+        let manual = protocol::request(&socket_path, ControlRequest::Set(manual_state()))
             .expect("set request is acknowledged");
-        assert_eq!(
-            manual.applied,
-            Some(DisplayState::Temperature { kelvin: 3000 })
-        );
-        assert_eq!(manual.target, DisplayState::Temperature { kelvin: 3000 });
+        assert_eq!(manual.applied, Some(manual_state()));
+        assert_eq!(manual.target, manual_state());
 
         let resumed = protocol::request(&socket_path, ControlRequest::Resume)
             .expect("resume request is acknowledged");
-        assert_eq!(resumed.applied, Some(DisplayState::Identity));
+        assert_eq!(resumed.applied, Some(automatic));
 
         let published: Status = serde_json::from_slice(
             &fs::read(&status_path).expect("atomic status file is readable"),
         )
         .expect("published status is valid JSON");
-        assert_eq!(published.applied, Some(DisplayState::Identity));
+        assert_eq!(published.applied, Some(automatic));
         let mode = fs::metadata(&socket_path)
             .expect("socket metadata")
             .permissions()
@@ -471,10 +479,7 @@ mod tests {
             let status = protocol::request(&socket_path, ControlRequest::Status)
                 .expect("status polling succeeds");
             saw_error |= status.last_error.is_some();
-            if saw_error
-                && status.last_error.is_none()
-                && status.applied == Some(DisplayState::Identity)
-            {
+            if saw_error && status.last_error.is_none() && status.applied == Some(status.desired) {
                 recovered = true;
                 break;
             }

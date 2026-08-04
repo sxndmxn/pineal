@@ -1,11 +1,8 @@
 [Unit]
-Description=Circadian+ solar scheduler for hyprsunset
+Description=Circadian+ solar-aware DDC monitor controller
 Documentation=https://github.com/sxndmxn/circadian-plus
-Requires=hyprsunset.service
-After=graphical-session.target hyprsunset.service
+After=graphical-session.target
 PartOf=graphical-session.target
-ConditionEnvironment=WAYLAND_DISPLAY
-ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
 
 [Service]
 Type=simple

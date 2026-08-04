@@ -72,20 +72,44 @@ impl Default for Transition {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Temperature {
-    /// Numeric daylight endpoint used while interpolating to/from identity.
-    pub day: u16,
-    pub night: u16,
+pub struct LightLevels {
+    pub brightness: u16,
+    pub green: u16,
+    pub blue: u16,
 }
 
-impl Default for Temperature {
+impl Default for LightLevels {
     fn default() -> Self {
         Self {
-            day: 6500,
-            night: 1500,
+            brightness: 50,
+            green: 100,
+            blue: 100,
         }
+    }
+}
+
+impl LightLevels {
+    #[must_use]
+    pub const fn night() -> Self {
+        Self {
+            brightness: 5,
+            green: 0,
+            blue: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Monitor {
+    pub display: u32,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self { display: 1 }
     }
 }
 
@@ -109,15 +133,32 @@ impl Default for Daemon {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub mode: Mode,
     pub location: Option<Location>,
     pub schedule: Schedule,
     pub transition: Transition,
-    pub temperature: Temperature,
+    pub monitor: Monitor,
+    pub day: LightLevels,
+    pub night: LightLevels,
     pub daemon: Daemon,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            location: None,
+            schedule: Schedule::default(),
+            transition: Transition::default(),
+            monitor: Monitor::default(),
+            day: LightLevels::default(),
+            night: LightLevels::night(),
+            daemon: Daemon::default(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -223,16 +264,18 @@ impl Config {
         transition::validate_easing(&self.transition.easing)
             .map_err(|error| ConfigError::new(format!("invalid transition.easing: {error}")))?;
 
-        for (name, kelvin) in [
-            ("temperature.day", self.temperature.day),
-            ("temperature.night", self.temperature.night),
-        ] {
-            validate_temperature(name, kelvin)?;
+        if self.monitor.display == 0 {
+            return Err(ConfigError::new("monitor.display must be at least 1"));
         }
-        if self.temperature.night >= self.temperature.day {
-            return Err(ConfigError::new(
-                "temperature.night must be lower than temperature.day",
-            ));
+        for (name, value) in [
+            ("day.brightness", self.day.brightness),
+            ("day.green", self.day.green),
+            ("day.blue", self.day.blue),
+            ("night.brightness", self.night.brightness),
+            ("night.green", self.night.green),
+            ("night.blue", self.night.blue),
+        ] {
+            validate_vcp_value(name, value)?;
         }
 
         for (name, seconds) in [
@@ -296,12 +339,16 @@ impl Config {
                 ));
             }
         }
-        if let Some(value) = env("CIRCADIAN_PLUS_DAY_TEMP")? {
-            self.temperature.day = parse_env("CIRCADIAN_PLUS_DAY_TEMP", &value)?;
-        }
-        if let Some(value) = env("CIRCADIAN_PLUS_NIGHT_TEMP")? {
-            self.temperature.night = parse_env("CIRCADIAN_PLUS_NIGHT_TEMP", &value)?;
-        }
+        apply_env_value("CIRCADIAN_PLUS_DISPLAY", &mut self.monitor.display)?;
+        apply_env_value("CIRCADIAN_PLUS_DAY_BRIGHTNESS", &mut self.day.brightness)?;
+        apply_env_value("CIRCADIAN_PLUS_DAY_GREEN", &mut self.day.green)?;
+        apply_env_value("CIRCADIAN_PLUS_DAY_BLUE", &mut self.day.blue)?;
+        apply_env_value(
+            "CIRCADIAN_PLUS_NIGHT_BRIGHTNESS",
+            &mut self.night.brightness,
+        )?;
+        apply_env_value("CIRCADIAN_PLUS_NIGHT_GREEN", &mut self.night.green)?;
+        apply_env_value("CIRCADIAN_PLUS_NIGHT_BLUE", &mut self.night.blue)?;
         if let Some(value) = env("CIRCADIAN_PLUS_TRANSITION_DURATION")? {
             self.transition.duration_minutes =
                 parse_env("CIRCADIAN_PLUS_TRANSITION_DURATION", &value)?;
@@ -338,10 +385,10 @@ impl Config {
     }
 }
 
-pub(crate) fn validate_temperature(name: &str, kelvin: u16) -> Result<(), ConfigError> {
-    if !(1_000..=20_000).contains(&kelvin) {
+pub(crate) fn validate_vcp_value(name: &str, value: u16) -> Result<(), ConfigError> {
+    if value > 255 {
         return Err(ConfigError::new(format!(
-            "{name} must be between 1000K and 20000K"
+            "{name} must be between 0 and 255"
         )));
     }
     Ok(())
@@ -395,6 +442,17 @@ where
     value
         .parse()
         .map_err(|error| ConfigError::new(format!("invalid {name}: {error}")))
+}
+
+fn apply_env_value<T>(name: &str, target: &mut T) -> Result<(), ConfigError>
+where
+    T: std::str::FromStr,
+    T::Err: fmt::Display,
+{
+    if let Some(value) = env(name)? {
+        *target = parse_env(name, &value)?;
+    }
+    Ok(())
 }
 
 fn parse_anchor(name: &str, value: &str) -> Result<Anchor, ConfigError> {
@@ -452,9 +510,9 @@ mod tests {
     }
 
     #[test]
-    fn invalid_temperature_is_rejected() {
+    fn invalid_vcp_value_is_rejected() {
         let mut config = auto_config();
-        config.temperature.night = 500;
+        config.night.blue = 256;
         assert!(config.validate().is_err());
     }
 

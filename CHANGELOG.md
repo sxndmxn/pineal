@@ -2,6 +2,20 @@
 
 All notable changes to Circadian+ are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Replaced Hyprsunset color-temperature control with direct `ddcutil` writes
+  for brightness, green gain, and blue gain.
+- Added configurable day and night light levels, defaulting to `50/100/100`
+  and `5/0/0`, while deliberately leaving red gain untouched.
+- Replaced temperature and identity overrides with explicit `set`, `day`, and
+  `night` controls and advanced the status schema to version 2.
+- Removed Hyprland and Hyprsunset requirements from the systemd user service.
+- Kept disconnected duplicate-daemon probes from terminating the active
+  daemon on platforms that reject timeout configuration for closed sockets.
+
 ## [0.3.0] - 2026-08-01
 
 ### Added

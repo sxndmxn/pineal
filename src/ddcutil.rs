@@ -8,53 +8,57 @@ pub trait DisplayDriver {
     ///
     /// # Errors
     ///
-    /// Returns an error when the backing display service cannot accept it.
+    /// Returns an error when the hardware update fails.
     fn apply(&mut self, state: DisplayState) -> Result<(), DriverError>;
 }
 
-pub struct HyprsunsetDriver {
-    hyprctl: PathBuf,
+/// Hardware display driver backed by the `ddcutil` command.
+pub struct DdcutilDriver {
+    ddcutil: PathBuf,
+    display: u32,
 }
 
-impl Default for HyprsunsetDriver {
+impl Default for DdcutilDriver {
     fn default() -> Self {
-        Self::new("hyprctl")
+        Self::new("ddcutil", 1)
     }
 }
 
-impl HyprsunsetDriver {
-    pub fn new(path: impl AsRef<Path>) -> Self {
+impl DdcutilDriver {
+    #[must_use]
+    pub fn new(path: impl AsRef<Path>, display: u32) -> Self {
         Self {
-            hyprctl: path.as_ref().to_path_buf(),
+            ddcutil: path.as_ref().to_path_buf(),
+            display,
         }
     }
 }
 
-impl DisplayDriver for HyprsunsetDriver {
+impl DisplayDriver for DdcutilDriver {
     fn apply(&mut self, state: DisplayState) -> Result<(), DriverError> {
-        let mut command = Command::new(&self.hyprctl);
-        command.arg("hyprsunset");
-        match state {
-            DisplayState::Identity => {
-                command.arg("identity");
-            }
-            DisplayState::Temperature { kelvin } => {
-                command.args(["temperature", &kelvin.to_string()]);
-            }
-        }
-        let output = command.output().map_err(|error| {
-            DriverError::new(format!(
-                "cannot execute {}: {error}",
-                self.hyprctl.display()
-            ))
-        })?;
+        let output = Command::new(&self.ddcutil)
+            .args([
+                "setvcp",
+                "--display",
+                &self.display.to_string(),
+                "10",
+                &state.brightness.to_string(),
+                "18",
+                &state.green.to_string(),
+                "1A",
+                &state.blue.to_string(),
+            ])
+            .output()
+            .map_err(|error| {
+                DriverError::new(format!(
+                    "cannot execute {}: {error}",
+                    self.ddcutil.display()
+                ))
+            })?;
         if output.status.success() {
             Ok(())
         } else {
-            Err(DriverError::new(command_error(
-                "hyprctl hyprsunset",
-                &output,
-            )))
+            Err(DriverError::new(command_error("ddcutil setvcp", &output)))
         }
     }
 }

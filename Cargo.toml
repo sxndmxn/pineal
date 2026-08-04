@@ -2,14 +2,14 @@
 name = "circadian-plus"
 version = "0.3.0"
 edition = "2021"
-description = "Solar-aware color temperature scheduling for hyprsunset"
+description = "Solar-aware monitor brightness and RGB gain control through ddcutil"
 authors = ["sxndmxn"]
 license = "MIT"
 repository = "https://github.com/sxndmxn/circadian-plus"
 homepage = "https://github.com/sxndmxn/circadian-plus"
 documentation = "https://docs.rs/circadian-plus"
 readme = "README.md"
-keywords = ["hyprland", "color-temperature", "wayland", "hyprsunset", "circadian"]
+keywords = ["circadian", "ddc", "ddcutil", "monitor", "brightness"]
 categories = ["command-line-utilities"]
 rust-version = "1.85"
 

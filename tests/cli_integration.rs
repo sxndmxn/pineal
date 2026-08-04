@@ -18,12 +18,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-const CIRCADIAN_PLUS_ENV: [&str; 13] = [
+const CIRCADIAN_PLUS_ENV: &[&str] = &[
     "CIRCADIAN_PLUS_MODE",
     "CIRCADIAN_PLUS_LATITUDE",
     "CIRCADIAN_PLUS_LONGITUDE",
-    "CIRCADIAN_PLUS_DAY_TEMP",
-    "CIRCADIAN_PLUS_NIGHT_TEMP",
+    "CIRCADIAN_PLUS_DISPLAY",
+    "CIRCADIAN_PLUS_DAY_BRIGHTNESS",
+    "CIRCADIAN_PLUS_DAY_GREEN",
+    "CIRCADIAN_PLUS_DAY_BLUE",
+    "CIRCADIAN_PLUS_NIGHT_BRIGHTNESS",
+    "CIRCADIAN_PLUS_NIGHT_GREEN",
+    "CIRCADIAN_PLUS_NIGHT_BLUE",
     "CIRCADIAN_PLUS_TRANSITION_DURATION",
     "CIRCADIAN_PLUS_EASING",
     "CIRCADIAN_PLUS_MORNING_ANCHOR",
@@ -52,10 +57,8 @@ impl Fixture {
             .expect("system time is after the Unix epoch")
             .as_nanos();
         let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "circadian-plus-cli-test-{}-{nonce}-{sequence}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("cp-{}-{nonce:x}-{sequence}", std::process::id()));
         let fake_bin = root.join("bin");
         fs::create_dir_all(&fake_bin).expect("create isolated fake binary directory");
 
@@ -78,9 +81,18 @@ morning_anchor = "end"
 evening_anchor = "start"
 easing = "linear"
 
-[temperature]
-day = 6500
-night = 1500
+[monitor]
+display = 1
+
+[day]
+brightness = 50
+green = 100
+blue = 100
+
+[night]
+brightness = 5
+green = 0
+blue = 0
 
 [daemon]
 transition_tick_seconds = 1
@@ -92,20 +104,20 @@ status_file = "{status_value}"
         )
         .expect("write isolated configuration");
 
-        let fake_hyprctl = fake_bin.join("hyprctl");
+        let fake_ddcutil = fake_bin.join("ddcutil");
         fs::write(
-            &fake_hyprctl,
+            &fake_ddcutil,
             r#"#!/bin/sh
 printf '%s\n' "$*" >> "$CIRCADIAN_PLUS_TEST_DRIVER_LOG"
 if [ -e "$CIRCADIAN_PLUS_TEST_FAILURE_MARKER" ]; then
-    printf 'fake hyprctl unavailable\n' >&2
+    printf 'fake ddcutil unavailable\n' >&2
     exit 23
 fi
 "#,
         )
-        .expect("write fake hyprctl");
-        fs::set_permissions(&fake_hyprctl, fs::Permissions::from_mode(0o700))
-            .expect("make fake hyprctl executable");
+        .expect("write fake ddcutil");
+        fs::set_permissions(&fake_ddcutil, fs::Permissions::from_mode(0o700))
+            .expect("make fake ddcutil executable");
 
         let mut paths = vec![fake_bin];
         if let Some(existing) = std::env::var_os("PATH") {
@@ -115,7 +127,7 @@ fi
 
         Self {
             driver_log: root.join("driver.log"),
-            failure_marker: root.join("fail-hyprctl"),
+            failure_marker: root.join("fail-ddcutil"),
             root,
             config,
             status,
@@ -196,6 +208,14 @@ fi
     }
 }
 
+const fn manual_state() -> DisplayState {
+    DisplayState {
+        brightness: 12,
+        green: 34,
+        blue: 56,
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _cleanup_result = fs::remove_dir_all(&self.root);
@@ -268,31 +288,46 @@ fn user_control_flow_reaches_the_driver_over_the_real_socket() {
     let _daemon = fixture.start_daemon();
     let initial = fixture.wait_until_ready();
 
-    let invalid = fixture.run(&["set", "999"]);
+    let invalid = fixture.run(&["set", "256", "0", "0"]);
     assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("between 1000K and 20000K"));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("between 0 and 255"));
     let unchanged: Status = fixture.run_json(&["--json", "status"]);
     assert_eq!(unchanged.override_mode, OverrideMode::Automatic);
     assert_eq!(unchanged.applied, initial.applied);
 
-    let manual: Status = fixture.run_json(&["--json", "set", "3000"]);
+    let manual: Status = fixture.run_json(&["--json", "set", "12", "34", "56"]);
     assert_eq!(manual.override_mode, OverrideMode::Manual);
-    assert_eq!(
-        manual.applied,
-        Some(DisplayState::Temperature { kelvin: 3000 })
-    );
+    assert_eq!(manual.applied, Some(manual_state()));
     let now: DisplayState = fixture.run_json(&["--json", "now"]);
-    assert_eq!(now, DisplayState::Temperature { kelvin: 3000 });
+    assert_eq!(now, manual_state());
 
     let paused: Status = fixture.run_json(&["--json", "pause"]);
     assert_eq!(paused.override_mode, OverrideMode::Paused);
     assert_eq!(paused.applied, manual.applied);
 
-    let identity: Status = fixture.run_json(&["--json", "identity"]);
-    assert_eq!(identity.override_mode, OverrideMode::Manual);
-    assert_eq!(identity.applied, Some(DisplayState::Identity));
+    let night: Status = fixture.run_json(&["--json", "night"]);
+    assert_eq!(night.override_mode, OverrideMode::Manual);
+    assert_eq!(
+        night.applied,
+        Some(DisplayState {
+            brightness: 5,
+            green: 0,
+            blue: 0,
+        })
+    );
     let now: DisplayState = fixture.run_json(&["--json", "now"]);
-    assert_eq!(now, DisplayState::Identity);
+    assert_eq!(now, night.applied.expect("night state was applied"));
+
+    let day: Status = fixture.run_json(&["--json", "day"]);
+    assert_eq!(day.override_mode, OverrideMode::Manual);
+    assert_eq!(
+        day.applied,
+        Some(DisplayState {
+            brightness: 50,
+            green: 100,
+            blue: 100,
+        })
+    );
 
     let resumed: Status = fixture.run_json(&["--json", "resume"]);
     assert_eq!(resumed.override_mode, OverrideMode::Automatic);
@@ -300,8 +335,8 @@ fn user_control_flow_reaches_the_driver_over_the_real_socket() {
     assert!(resumed.last_error.is_none());
 
     let driver_log = fs::read_to_string(&fixture.driver_log).expect("read fake driver log");
-    assert!(driver_log.contains("hyprsunset temperature 3000\n"));
-    assert!(driver_log.contains("hyprsunset identity\n"));
+    assert!(driver_log.contains("setvcp --display 1 10 12 18 34 1A 56\n"));
+    assert!(driver_log.contains("setvcp --display 1 10 5 18 0 1A 0\n"));
 }
 
 #[test]
@@ -315,28 +350,27 @@ fn driver_outage_is_visible_and_manual_state_retries_after_recovery() {
     assert!(failed
         .last_error
         .as_deref()
-        .is_some_and(|error| error.contains("fake hyprctl unavailable")));
+        .is_some_and(|error| error.contains("fake ddcutil unavailable")));
     let now = fixture.run(&["now"]);
     assert!(!now.status.success());
     assert!(String::from_utf8_lossy(&now.stderr).contains("display state is stale"));
 
-    let manual = fixture.run(&["set", "3000"]);
+    let manual = fixture.run(&["set", "12", "34", "56"]);
     assert!(!manual.status.success());
     let pending: Status = fixture.run_json(&["--json", "status"]);
     assert_eq!(pending.override_mode, OverrideMode::Manual);
-    assert_eq!(pending.desired, DisplayState::Temperature { kelvin: 3000 });
+    assert_eq!(pending.desired, manual_state());
     assert!(pending.last_error.is_some());
 
     fs::remove_file(&fixture.failure_marker).expect("restore fake driver");
     let recovery_started = Instant::now();
     let recovered = fixture.wait_for_status(|status| {
-        status.last_error.is_none()
-            && status.applied == Some(DisplayState::Temperature { kelvin: 3000 })
+        status.last_error.is_none() && status.applied == Some(manual_state())
     });
     assert!(recovery_started.elapsed() < Duration::from_secs(3));
     assert_eq!(recovered.override_mode, OverrideMode::Manual);
     let now: DisplayState = fixture.run_json(&["--json", "now"]);
-    assert_eq!(now, DisplayState::Temperature { kelvin: 3000 });
+    assert_eq!(now, manual_state());
 
     let resumed: Status = fixture.run_json(&["--json", "resume"]);
     assert_eq!(resumed.override_mode, OverrideMode::Automatic);
@@ -375,7 +409,7 @@ fn malformed_clients_and_duplicate_daemons_do_not_disrupt_the_server() {
         &fs::read(&fixture.status).expect("read atomically published status"),
     )
     .expect("published status is valid JSON");
-    assert_eq!(published.schema_version, 1);
+    assert_eq!(published.schema_version, 2);
 
     let socket_mode = fs::metadata(&fixture.socket)
         .expect("inspect control socket")

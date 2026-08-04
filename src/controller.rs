@@ -1,5 +1,5 @@
-use crate::config::validate_temperature;
-use crate::hyprctl::DisplayDriver;
+use crate::config::validate_vcp_value;
+use crate::ddcutil::DisplayDriver;
 use crate::protocol::ControlRequest;
 use crate::scheduler::{DisplayState, Scheduler};
 use crate::status::{OverrideMode, Status};
@@ -88,16 +88,27 @@ impl<D: DisplayDriver> Controller<D> {
                 self.override_state = None;
                 self.evaluate(now)
             }
-            ControlRequest::Identity => {
+            ControlRequest::Day => {
                 self.override_mode = OverrideMode::Manual;
-                self.override_state = Some(DisplayState::Identity);
+                self.override_state = Some(self.scheduler.config().day.into());
                 self.evaluate(now)
             }
-            ControlRequest::SetTemperature(kelvin) => {
-                validate_temperature("temperature", kelvin)
-                    .map_err(|error| ControllerError::new(error.to_string()))?;
+            ControlRequest::Night => {
                 self.override_mode = OverrideMode::Manual;
-                self.override_state = Some(DisplayState::Temperature { kelvin });
+                self.override_state = Some(self.scheduler.config().night.into());
+                self.evaluate(now)
+            }
+            ControlRequest::Set(state) => {
+                for (name, value) in [
+                    ("brightness", state.brightness),
+                    ("green", state.green),
+                    ("blue", state.blue),
+                ] {
+                    validate_vcp_value(name, value)
+                        .map_err(|error| ControllerError::new(error.to_string()))?;
+                }
+                self.override_mode = OverrideMode::Manual;
+                self.override_state = Some(state);
                 self.evaluate(now)
             }
         }
@@ -115,7 +126,7 @@ impl<D: DisplayDriver> Controller<D> {
             snapshot.target
         };
         Status {
-            schema_version: 1,
+            schema_version: 2,
             updated_at: now,
             mode: self.scheduler.config().mode,
             phase: snapshot.phase,
@@ -163,7 +174,7 @@ mod tests {
 
     use super::*;
     use crate::config::{Config, Mode};
-    use crate::hyprctl::DriverError;
+    use crate::ddcutil::DriverError;
     use chrono::TimeZone;
 
     #[derive(Default)]
@@ -198,10 +209,10 @@ mod tests {
     }
 
     #[test]
-    fn stable_day_applies_identity() {
+    fn stable_day_applies_daylight_levels() {
         let mut controller = controller(MockDriver::default());
         let status = controller.evaluate(noon()).expect("evaluation succeeds");
-        assert_eq!(status.applied, Some(DisplayState::Identity));
+        assert_eq!(status.applied, Some(Config::default().day.into()));
     }
 
     #[test]
@@ -215,30 +226,29 @@ mod tests {
         assert!(first.last_error.is_some());
         assert_eq!(first.applied, None);
         let second = controller.evaluate(noon()).expect("retry succeeds");
-        assert_eq!(second.applied, Some(DisplayState::Identity));
+        assert_eq!(second.applied, Some(Config::default().day.into()));
         assert!(second.last_error.is_none());
     }
 
     #[test]
     fn manual_state_persists_until_resume() {
         let mut controller = controller(MockDriver::default());
+        let state = DisplayState {
+            brightness: 12,
+            green: 34,
+            blue: 56,
+        };
         let manual = controller
-            .handle(ControlRequest::SetTemperature(3000), noon())
+            .handle(ControlRequest::Set(state), noon())
             .expect("manual command succeeds");
         assert_eq!(manual.override_mode, OverrideMode::Manual);
-        assert_eq!(
-            manual.applied,
-            Some(DisplayState::Temperature { kelvin: 3000 })
-        );
+        assert_eq!(manual.applied, Some(state));
         let still_manual = controller.evaluate(noon()).expect("evaluation succeeds");
-        assert_eq!(
-            still_manual.applied,
-            Some(DisplayState::Temperature { kelvin: 3000 })
-        );
+        assert_eq!(still_manual.applied, Some(state));
         let resumed = controller
             .handle(ControlRequest::Resume, noon())
             .expect("resume succeeds");
-        assert_eq!(resumed.applied, Some(DisplayState::Identity));
+        assert_eq!(resumed.applied, Some(Config::default().day.into()));
     }
 
     #[test]
@@ -249,6 +259,6 @@ mod tests {
             .handle(ControlRequest::Pause, noon())
             .expect("pause succeeds");
         assert_eq!(paused.override_mode, OverrideMode::Paused);
-        assert_eq!(paused.applied, Some(DisplayState::Identity));
+        assert_eq!(paused.applied, Some(Config::default().day.into()));
     }
 }

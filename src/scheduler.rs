@@ -1,4 +1,4 @@
-use crate::config::{Anchor, Config, Mode};
+use crate::config::{Anchor, Config, LightLevels, Mode};
 use crate::transition;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -6,18 +6,29 @@ use std::fmt;
 use sunrise::{Coordinates, SolarDay, SolarEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DisplayState {
-    Identity,
-    Temperature { kelvin: u16 },
+pub struct DisplayState {
+    pub brightness: u16,
+    pub green: u16,
+    pub blue: u16,
+}
+
+impl From<LightLevels> for DisplayState {
+    fn from(levels: LightLevels) -> Self {
+        Self {
+            brightness: levels.brightness,
+            green: levels.green,
+            blue: levels.blue,
+        }
+    }
 }
 
 impl fmt::Display for DisplayState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Identity => f.write_str("identity"),
-            Self::Temperature { kelvin } => write!(f, "{kelvin}K"),
-        }
+        write!(
+            f,
+            "brightness={} green={} blue={}",
+            self.brightness, self.green, self.blue
+        )
     }
 }
 
@@ -179,11 +190,9 @@ impl Scheduler {
 
         let day = now >= today.morning && now < today.evening;
         let desired = if day {
-            DisplayState::Identity
+            self.config.day.into()
         } else {
-            DisplayState::Temperature {
-                kelvin: self.config.temperature.night,
-            }
+            self.config.night.into()
         };
         Ok(ScheduleSnapshot {
             phase: if day { Phase::Day } else { Phase::Night },
@@ -225,37 +234,24 @@ impl Scheduler {
         let (phase, desired, target) = match window.direction {
             Direction::Morning => (
                 Phase::TransitioningToDay,
-                DisplayState::Temperature {
-                    kelvin: transition::interpolate(
-                        self.config.temperature.night,
-                        self.config.temperature.day,
-                        progress,
-                        &self.config.transition.easing,
-                    ),
-                },
-                DisplayState::Identity,
+                interpolate_state(
+                    self.config.night,
+                    self.config.day,
+                    progress,
+                    &self.config.transition.easing,
+                ),
+                self.config.day.into(),
             ),
-            Direction::Evening => {
-                let state = if progress <= f64::EPSILON {
-                    DisplayState::Identity
-                } else {
-                    DisplayState::Temperature {
-                        kelvin: transition::interpolate(
-                            self.config.temperature.day,
-                            self.config.temperature.night,
-                            progress,
-                            &self.config.transition.easing,
-                        ),
-                    }
-                };
-                (
-                    Phase::TransitioningToNight,
-                    state,
-                    DisplayState::Temperature {
-                        kelvin: self.config.temperature.night,
-                    },
-                )
-            }
+            Direction::Evening => (
+                Phase::TransitioningToNight,
+                interpolate_state(
+                    self.config.day,
+                    self.config.night,
+                    progress,
+                    &self.config.transition.easing,
+                ),
+                self.config.night.into(),
+            ),
         };
 
         ScheduleSnapshot {
@@ -316,6 +312,19 @@ impl Scheduler {
                 Ok(DailyEvents { morning, evening })
             }
         }
+    }
+}
+
+fn interpolate_state(
+    start: LightLevels,
+    end: LightLevels,
+    progress: f64,
+    easing: &str,
+) -> DisplayState {
+    DisplayState {
+        brightness: transition::interpolate(start.brightness, end.brightness, progress, easing),
+        green: transition::interpolate(start.green, end.green, progress, easing),
+        blue: transition::interpolate(start.blue, end.blue, progress, easing),
     }
 }
 
@@ -427,11 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn stable_day_is_true_identity() {
+    fn stable_day_uses_daylight_levels() {
         let scheduler = Scheduler::new(fixed_config()).expect("valid scheduler");
         let snapshot = scheduler.snapshot(at(12, 0)).expect("valid snapshot");
         assert_eq!(snapshot.phase, Phase::Day);
-        assert_eq!(snapshot.desired, DisplayState::Identity);
+        assert_eq!(snapshot.desired, fixed_config().day.into());
     }
 
     #[test]
@@ -439,10 +448,17 @@ mod tests {
         let scheduler = Scheduler::new(fixed_config()).expect("valid scheduler");
         let start = scheduler.snapshot(at(22, 0)).expect("valid snapshot");
         assert_eq!(start.phase, Phase::TransitioningToNight);
-        assert_eq!(start.desired, DisplayState::Identity);
+        assert_eq!(start.desired, fixed_config().day.into());
 
         let midpoint = scheduler.snapshot(at(23, 0)).expect("valid snapshot");
-        assert_eq!(midpoint.desired, DisplayState::Temperature { kelvin: 4000 });
+        assert_eq!(
+            midpoint.desired,
+            DisplayState {
+                brightness: 28,
+                green: 50,
+                blue: 50,
+            }
+        );
     }
 
     #[test]
@@ -450,9 +466,16 @@ mod tests {
         let scheduler = Scheduler::new(fixed_config()).expect("valid scheduler");
         let midpoint = scheduler.snapshot(at(6, 0)).expect("valid snapshot");
         assert_eq!(midpoint.phase, Phase::TransitioningToDay);
-        assert_eq!(midpoint.desired, DisplayState::Temperature { kelvin: 4000 });
+        assert_eq!(
+            midpoint.desired,
+            DisplayState {
+                brightness: 28,
+                green: 50,
+                blue: 50,
+            }
+        );
         let end = scheduler.snapshot(at(7, 0)).expect("valid snapshot");
-        assert_eq!(end.desired, DisplayState::Identity);
+        assert_eq!(end.desired, fixed_config().day.into());
     }
 
     #[test]
@@ -461,7 +484,14 @@ mod tests {
         config.transition.evening_anchor = Anchor::Center;
         let scheduler = Scheduler::new(config).expect("valid scheduler");
         let snapshot = scheduler.snapshot(at(22, 0)).expect("valid snapshot");
-        assert_eq!(snapshot.desired, DisplayState::Temperature { kelvin: 4000 });
+        assert_eq!(
+            snapshot.desired,
+            DisplayState {
+                brightness: 28,
+                green: 50,
+                blue: 50,
+            }
+        );
     }
 
     #[test]
@@ -469,7 +499,7 @@ mod tests {
         let scheduler = Scheduler::new(fixed_config()).expect("valid scheduler");
         assert_eq!(
             scheduler.snapshot(at(12, 0)).expect("day").desired,
-            DisplayState::Identity
+            fixed_config().day.into()
         );
         let after_window = Local
             .with_ymd_and_hms(2026, 8, 2, 1, 0, 0)
@@ -477,7 +507,7 @@ mod tests {
             .expect("valid local fixture");
         assert_eq!(
             scheduler.snapshot(after_window).expect("night").desired,
-            DisplayState::Temperature { kelvin: 1500 }
+            fixed_config().night.into()
         );
     }
 

@@ -8,18 +8,15 @@
 use circadian_plus::config::{expand_path, Config};
 use circadian_plus::daemon;
 use circadian_plus::protocol::{self, ControlRequest};
-use circadian_plus::scheduler::{ScheduleSnapshot, Scheduler};
+use circadian_plus::scheduler::{DisplayState, ScheduleSnapshot, Scheduler};
 use circadian_plus::status::Status;
-use circadian_plus::HyprsunsetDriver;
+use circadian_plus::DdcutilDriver;
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(
-    version,
-    about = "Solar-aware color temperature scheduling for hyprsunset"
-)]
+#[command(version, about = "Solar-aware monitor light control through ddcutil")]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
@@ -47,10 +44,16 @@ enum Command {
     Now,
     /// Print complete daemon and solar status.
     Status,
-    /// Hold a manual color temperature until `resume`.
-    Set { temperature: u16 },
-    /// Hold exact unmodified output until `resume`.
-    Identity,
+    /// Hold manual brightness, green, and blue values until `resume`.
+    Set {
+        brightness: u16,
+        green: u16,
+        blue: u16,
+    },
+    /// Hold the configured daylight levels until `resume`.
+    Day,
+    /// Hold the configured nighttime levels until `resume`.
+    Night,
     /// Freeze the currently applied state.
     Pause,
     /// Clear manual/paused state and resume the solar schedule.
@@ -71,7 +74,10 @@ fn main() {
 fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let (config, path) = Config::load_discovered(args.config.as_deref())?;
     match args.command.unwrap_or(Command::Daemon) {
-        Command::Daemon => daemon::run(&config, HyprsunsetDriver::default())?,
+        Command::Daemon => daemon::run(
+            &config,
+            DdcutilDriver::new("ddcutil", config.monitor.display),
+        )?,
         Command::Preview => {
             let snapshot = Scheduler::new(config)?.snapshot(chrono::Local::now())?;
             print_preview(&snapshot, args.json)?;
@@ -94,12 +100,27 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
             let status = daemon_request(&config, ControlRequest::Status)?;
             print_status(&status, args.json)?;
         }
-        Command::Set { temperature } => {
-            let status = daemon_request(&config, ControlRequest::SetTemperature(temperature))?;
+        Command::Set {
+            brightness,
+            green,
+            blue,
+        } => {
+            let status = daemon_request(
+                &config,
+                ControlRequest::Set(DisplayState {
+                    brightness,
+                    green,
+                    blue,
+                }),
+            )?;
             print_status(&status, args.json)?;
         }
-        Command::Identity => {
-            let status = daemon_request(&config, ControlRequest::Identity)?;
+        Command::Day => {
+            let status = daemon_request(&config, ControlRequest::Day)?;
+            print_status(&status, args.json)?;
+        }
+        Command::Night => {
+            let status = daemon_request(&config, ControlRequest::Night)?;
             print_status(&status, args.json)?;
         }
         Command::Pause => {

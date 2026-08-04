@@ -1,3 +1,4 @@
+use crate::scheduler::DisplayState;
 use crate::status::Status;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -11,8 +12,9 @@ pub enum ControlRequest {
     Status,
     Pause,
     Resume,
-    Identity,
-    SetTemperature(u16),
+    Day,
+    Night,
+    Set(DisplayState),
 }
 
 impl ControlRequest {
@@ -30,15 +32,17 @@ impl ControlRequest {
             "status" => Self::Status,
             "pause" => Self::Pause,
             "resume" => Self::Resume,
-            "identity" => Self::Identity,
+            "day" => Self::Day,
+            "night" => Self::Night,
             "set" => {
-                let value = fields
-                    .next()
-                    .ok_or_else(|| ProtocolError::new("set requires a Kelvin value"))?;
-                let kelvin = value
-                    .parse()
-                    .map_err(|error| ProtocolError::new(format!("invalid temperature: {error}")))?;
-                Self::SetTemperature(kelvin)
+                let brightness = parse_level(&mut fields, "brightness")?;
+                let green = parse_level(&mut fields, "green")?;
+                let blue = parse_level(&mut fields, "blue")?;
+                Self::Set(DisplayState {
+                    brightness,
+                    green,
+                    blue,
+                })
             }
             _ => return Err(ProtocolError::new(format!("unknown command {command:?}"))),
         };
@@ -53,10 +57,24 @@ impl ControlRequest {
             Self::Status => "status".to_string(),
             Self::Pause => "pause".to_string(),
             Self::Resume => "resume".to_string(),
-            Self::Identity => "identity".to_string(),
-            Self::SetTemperature(kelvin) => format!("set {kelvin}"),
+            Self::Day => "day".to_string(),
+            Self::Night => "night".to_string(),
+            Self::Set(state) => {
+                format!("set {} {} {}", state.brightness, state.green, state.blue)
+            }
         }
     }
+}
+
+fn parse_level<'a>(
+    fields: &mut impl Iterator<Item = &'a str>,
+    name: &str,
+) -> Result<u16, ProtocolError> {
+    fields
+        .next()
+        .ok_or_else(|| ProtocolError::new("set requires brightness, green, and blue values"))?
+        .parse()
+        .map_err(|error| ProtocolError::new(format!("invalid {name}: {error}")))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -163,8 +181,12 @@ mod tests {
             Some(ControlRequest::Status)
         );
         assert_eq!(
-            ControlRequest::parse("set 3000").ok(),
-            Some(ControlRequest::SetTemperature(3000))
+            ControlRequest::parse("set 5 0 0").ok(),
+            Some(ControlRequest::Set(DisplayState {
+                brightness: 5,
+                green: 0,
+                blue: 0,
+            }))
         );
         assert!(ControlRequest::parse("set").is_err());
         assert!(ControlRequest::parse("status extra").is_err());

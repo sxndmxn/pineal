@@ -2,12 +2,13 @@
 
 ## Purpose
 
-Circadian+ is a small solar scheduler for `hyprsunset`. Keep the boundary sharp:
+Circadian+ is a small solar scheduler for physical monitor light levels. Keep
+the boundary sharp:
 
-- Circadian+ decides the desired display state from time, configuration, and
-  explicit user overrides.
-- `hyprsunset` applies that state.
-- The user service manager owns both processes and their lifecycle.
+- Circadian+ decides the desired brightness, green gain, and blue gain from
+  time, configuration, and explicit user overrides.
+- `ddcutil` applies those values through DDC/CI.
+- The user service manager owns the Circadian+ daemon lifecycle.
 
 Prefer small, composable interfaces, truthful exit statuses, plain files,
 local Unix sockets, and deterministic functions. Do not add a framework when
@@ -15,18 +16,19 @@ the standard library is sufficient.
 
 ## Behavioral Invariants
 
-- Stable daylight is exact `hyprsunset identity`, not an approximate Kelvin
-  value. `temperature.day` is only the numeric endpoint for interpolation.
+- Control only VCP brightness (`10`), green gain (`18`), and blue gain (`1A`).
+  Never write red gain, contrast, gamma, color temperature, or color presets.
+- Stable daylight is the exact configured `[day]` state; stable night is the
+  exact configured `[night]` state.
+- Apply all three values in one verified `ddcutil setvcp` invocation.
 - Automatic state is derived from the current wall clock. Do not persist or
   resume automatic transition progress.
 - Re-evaluate after startup, suspend, clock jumps, and missed events. Stable
   polling must remain bounded.
 - Morning and evening transition anchors are independent. Defaults are
   morning `end` and evening `start`.
-- Manual `set`, `identity`, and `pause` overrides last for the daemon session
-  until `resume`; never pretend they are permanent.
-- Circadian+ must not spawn, kill, or detect `hyprsunset` by process name. Apply
-  through verified IPC and retry bounded failures. Systemd owns lifecycle.
+- Manual `set`, `day`, `night`, and `pause` overrides last for the daemon
+  session until `resume`; never pretend they are permanent.
 - A failed display write must remain visible in status and retry promptly; it
   must not wait for the next solar event.
 - Control requests must remain responsive during stable phases and
@@ -38,8 +40,8 @@ the standard library is sufficient.
   sunrise/sunset events.
 - Publish status atomically. Keep the control socket private and enforce a
   single daemon instance.
-- Keep `~/.config/hypr/hyprsunset.conf` profile-free when documenting Circadian+;
-  native profiles can override Circadian+ IPC writes.
+- Treat monitor capability strings as advisory. Do not claim that every
+  monitor implements the three controls or that its maximum is 100.
 
 ## Architecture
 
@@ -47,7 +49,7 @@ the standard library is sufficient.
   private path expansion.
 - `src/scheduler.rs`: pure wall-clock-to-display-state calculation.
 - `src/transition.rs`: easing validation and interpolation only.
-- `src/hyprctl.rs`: display driver boundary; no scheduling or lifecycle.
+- `src/ddcutil.rs`: display driver boundary; no scheduling or lifecycle.
 - `src/controller.rs`: automatic/manual state selection and apply retries.
 - `src/protocol.rs`: minimal one-line Unix-socket request protocol.
 - `src/daemon.rs`: socket/status I/O and bounded event-loop timing.
@@ -55,15 +57,15 @@ the standard library is sufficient.
 - `src/main.rs`: thin CLI; keep business logic in the library.
 
 When behavior needs time or display I/O, preserve the pure scheduler and the
-`DisplayDriver` seam so tests do not depend on a live Hyprland session.
+`DisplayDriver` seam so tests do not depend on a live monitor.
 
 ## Rust Standards
 
 - Preserve the strict lint policy in `Cargo.toml`.
 - Avoid `unwrap`, `expect`, panics, ignored I/O errors, and silent fallback in
   production code.
-- Use typed domain states such as `DisplayState::Identity`; do not encode
-  semantic states as magic numbers.
+- Use the typed `DisplayState`; do not encode display states as tuples or
+  magic strings.
 - Keep public APIs documented, especially error behavior.
 - Add dependencies only when they materially simplify the program. Prefer
   `std` for local IPC, files, timing, and process execution.
@@ -97,13 +99,15 @@ git diff --check
 
 For daemon, protocol, or driver changes, also verify:
 
-- exact identity during stable daylight;
+- exact configured day and night states during stable phases;
+- no red-gain VCP write in any driver path;
 - absolute-time recovery after jumping across a transition;
 - prompt retry after a failed display write;
-- `set`/`identity`/`pause` followed by `resume` over the real Unix socket;
+- `set`/`day`/`night`/`pause` followed by `resume` over the real Unix socket;
 - atomic status JSON and `0600` socket permissions;
 - duplicate-daemon rejection and stale-socket recovery;
-- the packaged user unit orders Circadian+ after `hyprsunset.service`.
+- the packaged user unit has no Hyprland or Hyprsunset dependency.
 
-Live validation may restart `circadian-plus.service` and `hyprsunset.service`, but
-must not restart Hyprland or the graphical session without explicit approval.
+Live validation may restart `circadian-plus.service`, but must not run a real
+`ddcutil setvcp`, restart the graphical session, or change monitor settings
+without explicit approval.
