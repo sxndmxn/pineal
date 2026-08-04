@@ -15,6 +15,11 @@ All notable changes to Circadian+ are documented here.
 - Removed Hyprland and Hyprsunset requirements from the systemd user service.
 - Kept disconnected duplicate-daemon probes from terminating the active
   daemon on platforms that reject timeout configuration for closed sockets.
+- Replaced the broad module-level library API with a documented root facade,
+  and decoupled application control commands from the Unix-socket protocol.
+- Reduced the dependency footprint by using explicit Linux XDG/HOME path
+  resolution and enabling only the required Chrono, Clap, TOML, and logger
+  features.
 
 ## [0.3.0] - 2026-08-01
 

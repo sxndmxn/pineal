@@ -1,11 +1,28 @@
 use crate::config::validate_vcp_value;
 use crate::ddcutil::DisplayDriver;
-use crate::protocol::ControlRequest;
 use crate::scheduler::{DisplayState, Scheduler};
 use crate::status::{OverrideMode, Status};
 use chrono::{DateTime, Local};
 use std::fmt;
 
+/// An application-level command for inspecting or overriding display control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlCommand {
+    /// Return status without changing the display.
+    Status,
+    /// Hold the currently applied or desired display state.
+    Pause,
+    /// Clear any manual override and return to automatic scheduling.
+    Resume,
+    /// Hold the configured daylight state.
+    Day,
+    /// Hold the configured nighttime state.
+    Night,
+    /// Hold an explicit display state.
+    Set(DisplayState),
+}
+
+/// Selects automatic or overridden states and applies them through a display driver.
 pub struct Controller<D> {
     scheduler: Scheduler,
     driver: D,
@@ -16,6 +33,7 @@ pub struct Controller<D> {
 }
 
 impl<D: DisplayDriver> Controller<D> {
+    /// Build a controller from a validated scheduler and display driver.
     #[must_use]
     pub const fn new(scheduler: Scheduler, driver: D) -> Self {
         Self {
@@ -72,33 +90,33 @@ impl<D: DisplayDriver> Controller<D> {
     /// Returns an error for invalid input or an unevaluable schedule.
     pub fn handle(
         &mut self,
-        request: ControlRequest,
+        command: ControlCommand,
         now: DateTime<Local>,
     ) -> Result<Status, ControllerError> {
-        match request {
-            ControlRequest::Status => self.status(now),
-            ControlRequest::Pause => {
+        match command {
+            ControlCommand::Status => self.status(now),
+            ControlCommand::Pause => {
                 let current = self.evaluate(now)?;
                 self.override_mode = OverrideMode::Paused;
                 self.override_state = current.applied.or(Some(current.desired));
                 self.evaluate(now)
             }
-            ControlRequest::Resume => {
+            ControlCommand::Resume => {
                 self.override_mode = OverrideMode::Automatic;
                 self.override_state = None;
                 self.evaluate(now)
             }
-            ControlRequest::Day => {
+            ControlCommand::Day => {
                 self.override_mode = OverrideMode::Manual;
                 self.override_state = Some(self.scheduler.config().day.into());
                 self.evaluate(now)
             }
-            ControlRequest::Night => {
+            ControlCommand::Night => {
                 self.override_mode = OverrideMode::Manual;
                 self.override_state = Some(self.scheduler.config().night.into());
                 self.evaluate(now)
             }
-            ControlRequest::Set(state) => {
+            ControlCommand::Set(state) => {
                 for (name, value) in [
                     ("brightness", state.brightness),
                     ("green", state.green),
@@ -148,6 +166,7 @@ impl<D: DisplayDriver> Controller<D> {
 }
 
 #[derive(Debug)]
+/// Failure to validate a command or evaluate the configured schedule.
 pub struct ControllerError(String);
 
 impl ControllerError {
@@ -239,14 +258,14 @@ mod tests {
             blue: 56,
         };
         let manual = controller
-            .handle(ControlRequest::Set(state), noon())
+            .handle(ControlCommand::Set(state), noon())
             .expect("manual command succeeds");
         assert_eq!(manual.override_mode, OverrideMode::Manual);
         assert_eq!(manual.applied, Some(state));
         let still_manual = controller.evaluate(noon()).expect("evaluation succeeds");
         assert_eq!(still_manual.applied, Some(state));
         let resumed = controller
-            .handle(ControlRequest::Resume, noon())
+            .handle(ControlCommand::Resume, noon())
             .expect("resume succeeds");
         assert_eq!(resumed.applied, Some(Config::default().day.into()));
     }
@@ -256,7 +275,7 @@ mod tests {
         let mut controller = controller(MockDriver::default());
         controller.evaluate(noon()).expect("evaluation succeeds");
         let paused = controller
-            .handle(ControlRequest::Pause, noon())
+            .handle(ControlCommand::Pause, noon())
             .expect("pause succeeds");
         assert_eq!(paused.override_mode, OverrideMode::Paused);
         assert_eq!(paused.applied, Some(Config::default().day.into()));

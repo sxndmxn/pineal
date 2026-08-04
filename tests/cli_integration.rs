@@ -1,12 +1,14 @@
+//! Process-level coverage of the Circadian+ CLI, daemon, and control socket.
+
 #![allow(
     clippy::expect_used,
     reason = "process-level tests use isolated fixtures and fail with contextual diagnostics"
 )]
 
-use circadian_plus::daemon::control_socket_path;
-use circadian_plus::protocol::{self, ControlRequest, ControlResponse};
-use circadian_plus::scheduler::DisplayState;
-use circadian_plus::status::{OverrideMode, Status};
+use circadian_plus::{
+    control_socket_path, send_control, ControlCommand, DisplayState, OverrideMode, Status,
+};
+use serde::Deserialize;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -264,7 +266,13 @@ fn bounded_output(mut command: Command) -> Output {
     output
 }
 
-fn raw_request(socket: &Path, request: &str) -> ControlResponse {
+#[derive(Debug, Deserialize)]
+struct RawControlResponse {
+    ok: bool,
+    error: Option<String>,
+}
+
+fn raw_request(socket: &Path, request: &str) -> RawControlResponse {
     let mut stream = UnixStream::connect(socket).expect("connect raw protocol client");
     stream
         .set_read_timeout(Some(COMMAND_TIMEOUT))
@@ -402,7 +410,7 @@ fn malformed_clients_and_duplicate_daemons_do_not_disrupt_the_server() {
     assert!(String::from_utf8_lossy(&duplicate.stderr)
         .contains("another Circadian+ daemon is already listening"));
 
-    let status = protocol::request(&fixture.socket, ControlRequest::Status)
+    let status = send_control(&fixture.socket, ControlCommand::Status)
         .expect("original daemon remains responsive");
     assert!(status.last_error.is_none());
     let published: Status = serde_json::from_slice(
@@ -423,4 +431,22 @@ fn malformed_clients_and_duplicate_daemons_do_not_disrupt_the_server() {
         & 0o777;
     assert_eq!(socket_mode, 0o600);
     assert_eq!(status_mode, 0o600);
+}
+
+#[test]
+fn minimal_cli_features_preserve_help_and_usage() {
+    let fixture = Fixture::new();
+    let help = fixture.run(&["--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("Usage:"));
+    assert!(help.contains("Commands:"));
+    assert!(help.contains("preview"));
+
+    let invalid = fixture.run(&["not-a-command"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Usage:"));
+
+    let preview = fixture.run(&["--verbose", "preview"]);
+    assert!(preview.status.success());
 }

@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
+/// Selects how daily transition events are determined.
 pub enum Mode {
+    /// Calculate sunrise and sunset from geographic coordinates.
     #[default]
     Auto,
+    /// Use configured wakeup and bedtime wall-clock values.
     Fixed,
 }
 
@@ -22,24 +25,34 @@ impl fmt::Display for Mode {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
+/// Positions a transition window relative to its daily event.
 pub enum Anchor {
+    /// Start the transition at the event.
     Start,
+    /// Center the transition on the event.
     Center,
+    /// End the transition at the event.
     #[default]
     End,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+/// Geographic coordinates used by automatic solar scheduling.
 pub struct Location {
+    /// Latitude in degrees from `-90` to `90`.
     pub latitude: f64,
+    /// Longitude in degrees from `-180` to `180`.
     pub longitude: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Fixed-mode daily event times.
 pub struct Schedule {
+    /// Morning event in 24-hour `HH:MM` form.
     pub wakeup: String,
+    /// Evening event in 24-hour `HH:MM` form.
     pub bedtime: String,
 }
 
@@ -54,10 +67,15 @@ impl Default for Schedule {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Transition duration, placement, and interpolation settings.
 pub struct Transition {
+    /// Length of each morning and evening transition in minutes.
     pub duration_minutes: u32,
+    /// Placement of the morning transition relative to sunrise or wakeup.
     pub morning_anchor: Anchor,
+    /// Placement of the evening transition relative to sunset or bedtime.
     pub evening_anchor: Anchor,
+    /// Named or cubic-Bezier easing expression.
     pub easing: String,
 }
 
@@ -74,9 +92,13 @@ impl Default for Transition {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Complete set of monitor controls managed by Circadian+.
 pub struct LightLevels {
+    /// VCP brightness (`10`) value from `0` to `255`.
     pub brightness: u16,
+    /// VCP green gain (`18`) value from `0` to `255`.
     pub green: u16,
+    /// VCP blue gain (`1A`) value from `0` to `255`.
     pub blue: u16,
 }
 
@@ -91,6 +113,7 @@ impl Default for LightLevels {
 }
 
 impl LightLevels {
+    /// Return the default nighttime light levels.
     #[must_use]
     pub const fn night() -> Self {
         Self {
@@ -103,7 +126,9 @@ impl LightLevels {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Selects the monitor passed to `ddcutil`.
 pub struct Monitor {
+    /// One-based `ddcutil` display number.
     pub display: u32,
 }
 
@@ -115,10 +140,15 @@ impl Default for Monitor {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Daemon timing and status-publication settings.
 pub struct Daemon {
+    /// Re-evaluation interval during transitions.
     pub transition_tick_seconds: u64,
+    /// Maximum re-evaluation interval during stable phases.
     pub idle_tick_seconds: u64,
+    /// Retry interval following a display write failure.
     pub retry_seconds: u64,
+    /// Private status JSON path, with supported path-prefix expansion.
     pub status_file: String,
 }
 
@@ -135,14 +165,23 @@ impl Default for Daemon {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+/// Complete validated Circadian+ configuration.
 pub struct Config {
+    /// Daily event calculation mode.
     pub mode: Mode,
+    /// Coordinates required by automatic solar mode.
     pub location: Option<Location>,
+    /// Wall-clock events used by fixed mode.
     pub schedule: Schedule,
+    /// Transition interpolation settings.
     pub transition: Transition,
+    /// Monitor selection.
     pub monitor: Monitor,
+    /// Stable daylight light levels.
     pub day: LightLevels,
+    /// Stable nighttime light levels.
     pub night: LightLevels,
+    /// Daemon runtime settings.
     pub daemon: Daemon,
 }
 
@@ -162,6 +201,7 @@ impl Default for Config {
 }
 
 #[derive(Debug)]
+/// Failure to locate, parse, expand, or validate configuration.
 pub struct ConfigError(String);
 
 impl ConfigError {
@@ -183,7 +223,7 @@ impl std::error::Error for ConfigError {}
 pub fn find_config() -> Option<PathBuf> {
     let mut locations = Vec::with_capacity(3);
     locations.push(PathBuf::from("circadian-plus.toml"));
-    if let Some(config_dir) = dirs::config_dir() {
+    if let Some(config_dir) = config_dir() {
         locations.push(config_dir.join("circadian-plus/config.toml"));
         locations.push(config_dir.join("circadian-plus.toml"));
     }
@@ -385,7 +425,7 @@ impl Config {
     }
 }
 
-pub(crate) fn validate_vcp_value(name: &str, value: u16) -> Result<(), ConfigError> {
+pub fn validate_vcp_value(name: &str, value: u16) -> Result<(), ConfigError> {
     if value > 255 {
         return Err(ConfigError::new(format!(
             "{name} must be between 0 and 255"
@@ -401,10 +441,10 @@ pub(crate) fn validate_vcp_value(name: &str, value: u16) -> Result<(), ConfigErr
 /// Returns an error if the required home or runtime directory is unavailable.
 pub fn expand_path(path: &str) -> Result<PathBuf, ConfigError> {
     if path == "~" {
-        return dirs::home_dir().ok_or_else(|| ConfigError::new("home directory is unavailable"));
+        return home_dir().ok_or_else(|| ConfigError::new("home directory is unavailable"));
     }
     if let Some(relative) = path.strip_prefix("~/") {
-        return dirs::home_dir()
+        return home_dir()
             .map(|base| base.join(relative))
             .ok_or_else(|| ConfigError::new("home directory is unavailable"));
     }
@@ -418,6 +458,25 @@ pub fn expand_path(path: &str) -> Result<PathBuf, ConfigError> {
         return runtime_dir().map(|base| base.join(relative));
     }
     Ok(PathBuf::from(path))
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn config_dir() -> Option<PathBuf> {
+    resolve_config_dir(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        home_dir(),
+    )
+}
+
+fn resolve_config_dir(configured: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    configured
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|path| path.join(".config")))
 }
 
 fn runtime_dir() -> Result<PathBuf, ConfigError> {
@@ -531,6 +590,21 @@ mod tests {
             expand_path("$XDG_RUNTIME_DIR/circadian-plus/status.json").ok(),
             Some(PathBuf::from(runtime).join("circadian-plus/status.json"))
         );
+    }
+
+    #[test]
+    fn resolves_linux_config_directory() {
+        let home = PathBuf::from("/home/circadian");
+        let configured = PathBuf::from("/var/lib/circadian/config");
+        assert_eq!(
+            resolve_config_dir(Some(configured.clone()), Some(home.clone())),
+            Some(configured)
+        );
+        assert_eq!(
+            resolve_config_dir(Some(PathBuf::from("relative")), Some(home.clone())),
+            Some(home.join(".config"))
+        );
+        assert_eq!(resolve_config_dir(None, None), None);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// Applies complete display states to a monitor control backend.
 pub trait DisplayDriver {
     /// Apply one complete display state.
     ///
@@ -25,6 +26,7 @@ impl Default for DdcutilDriver {
 }
 
 impl DdcutilDriver {
+    /// Build a driver from a `ddcutil` executable path and display number.
     #[must_use]
     pub fn new(path: impl AsRef<Path>, display: u32) -> Self {
         Self {
@@ -64,9 +66,11 @@ impl DisplayDriver for DdcutilDriver {
 }
 
 #[derive(Debug, Clone)]
+/// Failure reported by a display driver.
 pub struct DriverError(String);
 
 impl DriverError {
+    /// Build a driver error from a user-facing description.
     pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }

@@ -1,3 +1,4 @@
+use crate::controller::ControlCommand;
 use crate::scheduler::DisplayState;
 use crate::status::Status;
 use serde::{Deserialize, Serialize};
@@ -7,61 +8,44 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ControlRequest {
-    Status,
-    Pause,
-    Resume,
-    Day,
-    Night,
-    Set(DisplayState),
+pub fn parse_request(value: &str) -> Result<ControlCommand, ProtocolError> {
+    let mut fields = value.split_whitespace();
+    let command = fields
+        .next()
+        .ok_or_else(|| ProtocolError::new("empty request"))?;
+    let request = match command {
+        "status" => ControlCommand::Status,
+        "pause" => ControlCommand::Pause,
+        "resume" => ControlCommand::Resume,
+        "day" => ControlCommand::Day,
+        "night" => ControlCommand::Night,
+        "set" => {
+            let brightness = parse_level(&mut fields, "brightness")?;
+            let green = parse_level(&mut fields, "green")?;
+            let blue = parse_level(&mut fields, "blue")?;
+            ControlCommand::Set(DisplayState {
+                brightness,
+                green,
+                blue,
+            })
+        }
+        _ => return Err(ProtocolError::new(format!("unknown command {command:?}"))),
+    };
+    if fields.next().is_some() {
+        return Err(ProtocolError::new("unexpected request arguments"));
+    }
+    Ok(request)
 }
 
-impl ControlRequest {
-    /// Parse the one-line local control protocol.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for unknown commands, missing values, or extra fields.
-    pub fn parse(value: &str) -> Result<Self, ProtocolError> {
-        let mut fields = value.split_whitespace();
-        let command = fields
-            .next()
-            .ok_or_else(|| ProtocolError::new("empty request"))?;
-        let request = match command {
-            "status" => Self::Status,
-            "pause" => Self::Pause,
-            "resume" => Self::Resume,
-            "day" => Self::Day,
-            "night" => Self::Night,
-            "set" => {
-                let brightness = parse_level(&mut fields, "brightness")?;
-                let green = parse_level(&mut fields, "green")?;
-                let blue = parse_level(&mut fields, "blue")?;
-                Self::Set(DisplayState {
-                    brightness,
-                    green,
-                    blue,
-                })
-            }
-            _ => return Err(ProtocolError::new(format!("unknown command {command:?}"))),
-        };
-        if fields.next().is_some() {
-            return Err(ProtocolError::new("unexpected request arguments"));
-        }
-        Ok(request)
-    }
-
-    fn wire(self) -> String {
-        match self {
-            Self::Status => "status".to_string(),
-            Self::Pause => "pause".to_string(),
-            Self::Resume => "resume".to_string(),
-            Self::Day => "day".to_string(),
-            Self::Night => "night".to_string(),
-            Self::Set(state) => {
-                format!("set {} {} {}", state.brightness, state.green, state.blue)
-            }
+fn encode_request(command: ControlCommand) -> String {
+    match command {
+        ControlCommand::Status => "status".to_string(),
+        ControlCommand::Pause => "pause".to_string(),
+        ControlCommand::Resume => "resume".to_string(),
+        ControlCommand::Day => "day".to_string(),
+        ControlCommand::Night => "night".to_string(),
+        ControlCommand::Set(state) => {
+            format!("set {} {} {}", state.brightness, state.green, state.blue)
         }
     }
 }
@@ -86,7 +70,7 @@ pub struct ControlResponse {
 
 impl ControlResponse {
     #[must_use]
-    pub(crate) const fn success(status: Status) -> Self {
+    pub const fn success(status: Status) -> Self {
         Self {
             ok: true,
             status: Some(status),
@@ -94,7 +78,7 @@ impl ControlResponse {
         }
     }
 
-    pub(crate) fn failure(error: impl Into<String>) -> Self {
+    pub fn failure(error: impl Into<String>) -> Self {
         Self {
             ok: false,
             status: None,
@@ -109,7 +93,7 @@ impl ControlResponse {
 ///
 /// Returns an error when the daemon is unavailable, the protocol is invalid,
 /// or the daemon rejects the request.
-pub fn request(socket: &Path, command: ControlRequest) -> Result<Status, ProtocolError> {
+pub fn send_control(socket: &Path, command: ControlCommand) -> Result<Status, ProtocolError> {
     let mut stream = UnixStream::connect(socket).map_err(|error| {
         ProtocolError::new(format!(
             "cannot connect to Circadian+ daemon at {}: {error}",
@@ -123,7 +107,7 @@ pub fn request(socket: &Path, command: ControlRequest) -> Result<Status, Protoco
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(ProtocolError::from)?;
     stream
-        .write_all(command.wire().as_bytes())
+        .write_all(encode_request(command).as_bytes())
         .map_err(ProtocolError::from)?;
     stream
         .shutdown(std::net::Shutdown::Write)
@@ -148,6 +132,7 @@ pub fn request(socket: &Path, command: ControlRequest) -> Result<Status, Protoco
 }
 
 #[derive(Debug)]
+/// Failure to connect, exchange, or decode a daemon control request.
 pub struct ProtocolError(String);
 
 impl ProtocolError {
@@ -176,20 +161,38 @@ mod tests {
 
     #[test]
     fn parses_commands_strictly() {
+        assert_eq!(parse_request("status").ok(), Some(ControlCommand::Status));
+        assert_eq!(parse_request("pause").ok(), Some(ControlCommand::Pause));
+        assert_eq!(parse_request("resume").ok(), Some(ControlCommand::Resume));
+        assert_eq!(parse_request("day").ok(), Some(ControlCommand::Day));
+        assert_eq!(parse_request("night").ok(), Some(ControlCommand::Night));
         assert_eq!(
-            ControlRequest::parse("status").ok(),
-            Some(ControlRequest::Status)
-        );
-        assert_eq!(
-            ControlRequest::parse("set 5 0 0").ok(),
-            Some(ControlRequest::Set(DisplayState {
+            parse_request("set 5 0 0").ok(),
+            Some(ControlCommand::Set(DisplayState {
                 brightness: 5,
                 green: 0,
                 blue: 0,
             }))
         );
-        assert!(ControlRequest::parse("set").is_err());
-        assert!(ControlRequest::parse("status extra").is_err());
-        assert!(ControlRequest::parse("unknown").is_err());
+        assert!(parse_request("set").is_err());
+        assert!(parse_request("status extra").is_err());
+        assert!(parse_request("unknown").is_err());
+    }
+
+    #[test]
+    fn encodes_every_command() {
+        assert_eq!(encode_request(ControlCommand::Status), "status");
+        assert_eq!(encode_request(ControlCommand::Pause), "pause");
+        assert_eq!(encode_request(ControlCommand::Resume), "resume");
+        assert_eq!(encode_request(ControlCommand::Day), "day");
+        assert_eq!(encode_request(ControlCommand::Night), "night");
+        assert_eq!(
+            encode_request(ControlCommand::Set(DisplayState {
+                brightness: 5,
+                green: 0,
+                blue: 0,
+            })),
+            "set 5 0 0"
+        );
     }
 }

@@ -1,7 +1,7 @@
 use crate::config::{expand_path, Config};
-use crate::controller::Controller;
+use crate::controller::{ControlCommand, Controller};
 use crate::ddcutil::DisplayDriver;
-use crate::protocol::{ControlRequest, ControlResponse};
+use crate::protocol::{self, ControlResponse};
 use crate::scheduler::{Phase, Scheduler};
 use crate::status::Status;
 use chrono::Local;
@@ -162,10 +162,10 @@ fn handle_stream<D: DisplayDriver>(
     }
     let mut input = String::new();
     let response = match stream.read_to_string(&mut input) {
-        Ok(_) => match ControlRequest::parse(&input) {
-            Ok(request) => match controller.handle(request, Local::now()) {
+        Ok(_) => match protocol::parse_request(&input) {
+            Ok(command) => match controller.handle(command, Local::now()) {
                 Ok(status)
-                    if !matches!(request, ControlRequest::Status)
+                    if !matches!(command, ControlCommand::Status)
                         && status.last_error.is_some() =>
                 {
                     ControlResponse {
@@ -259,6 +259,7 @@ impl Drop for SocketGuard {
 }
 
 #[derive(Debug)]
+/// Failure to initialize or operate the daemon runtime.
 pub struct DaemonError(String);
 
 impl DaemonError {
@@ -372,16 +373,16 @@ mod tests {
         let daemon = std::thread::spawn(move || run_until(&config, driver, &thread_shutdown));
 
         wait_for_daemon(&socket_path);
-        let initial = protocol::request(&socket_path, ControlRequest::Status)
+        let initial = protocol::send_control(&socket_path, ControlCommand::Status)
             .expect("status request succeeds");
         let automatic = initial.desired;
 
-        let manual = protocol::request(&socket_path, ControlRequest::Set(manual_state()))
+        let manual = protocol::send_control(&socket_path, ControlCommand::Set(manual_state()))
             .expect("set request is acknowledged");
         assert_eq!(manual.applied, Some(manual_state()));
         assert_eq!(manual.target, manual_state());
 
-        let resumed = protocol::request(&socket_path, ControlRequest::Resume)
+        let resumed = protocol::send_control(&socket_path, ControlCommand::Resume)
             .expect("resume request is acknowledged");
         assert_eq!(resumed.applied, Some(automatic));
 
@@ -476,7 +477,7 @@ mod tests {
         let mut saw_error = false;
         let mut recovered = false;
         while Instant::now() < deadline {
-            let status = protocol::request(&socket_path, ControlRequest::Status)
+            let status = protocol::send_control(&socket_path, ControlCommand::Status)
                 .expect("status polling succeeds");
             saw_error |= status.last_error.is_some();
             if saw_error && status.last_error.is_none() && status.applied == Some(status.desired) {

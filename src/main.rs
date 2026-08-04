@@ -1,3 +1,5 @@
+//! Command-line entry point for the Circadian+ application.
+
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -5,12 +7,10 @@
     reason = "the CLI writes requested data to stdout and diagnostics to stderr"
 )]
 
-use circadian_plus::config::{expand_path, Config};
-use circadian_plus::daemon;
-use circadian_plus::protocol::{self, ControlRequest};
-use circadian_plus::scheduler::{DisplayState, ScheduleSnapshot, Scheduler};
-use circadian_plus::status::Status;
-use circadian_plus::DdcutilDriver;
+use circadian_plus::{
+    control_socket_path, expand_path, run_daemon, send_control, Config, ControlCommand,
+    DdcutilDriver, DisplayState, ScheduleSnapshot, Scheduler, Status,
+};
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::PathBuf;
@@ -74,7 +74,7 @@ fn main() {
 fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let (config, path) = Config::load_discovered(args.config.as_deref())?;
     match args.command.unwrap_or(Command::Daemon) {
-        Command::Daemon => daemon::run(
+        Command::Daemon => run_daemon(
             &config,
             DdcutilDriver::new("ddcutil", config.monitor.display),
         )?,
@@ -83,7 +83,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
             print_preview(&snapshot, args.json)?;
         }
         Command::Now => {
-            let status = daemon_request(&config, ControlRequest::Status)?;
+            let status = daemon_request(&config, ControlCommand::Status)?;
             if let Some(error) = status.last_error {
                 return Err(format!("display state is stale: {error}").into());
             }
@@ -97,7 +97,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
             }
         }
         Command::Status => {
-            let status = daemon_request(&config, ControlRequest::Status)?;
+            let status = daemon_request(&config, ControlCommand::Status)?;
             print_status(&status, args.json)?;
         }
         Command::Set {
@@ -107,7 +107,7 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         } => {
             let status = daemon_request(
                 &config,
-                ControlRequest::Set(DisplayState {
+                ControlCommand::Set(DisplayState {
                     brightness,
                     green,
                     blue,
@@ -116,19 +116,19 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
             print_status(&status, args.json)?;
         }
         Command::Day => {
-            let status = daemon_request(&config, ControlRequest::Day)?;
+            let status = daemon_request(&config, ControlCommand::Day)?;
             print_status(&status, args.json)?;
         }
         Command::Night => {
-            let status = daemon_request(&config, ControlRequest::Night)?;
+            let status = daemon_request(&config, ControlCommand::Night)?;
             print_status(&status, args.json)?;
         }
         Command::Pause => {
-            let status = daemon_request(&config, ControlRequest::Pause)?;
+            let status = daemon_request(&config, ControlCommand::Pause)?;
             print_status(&status, args.json)?;
         }
         Command::Resume => {
-            let status = daemon_request(&config, ControlRequest::Resume)?;
+            let status = daemon_request(&config, ControlCommand::Resume)?;
             print_status(&status, args.json)?;
         }
         Command::Config => {
@@ -142,10 +142,10 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn daemon_request(config: &Config, request: ControlRequest) -> Result<Status, Box<dyn Error>> {
+fn daemon_request(config: &Config, command: ControlCommand) -> Result<Status, Box<dyn Error>> {
     let status_path = expand_path(&config.daemon.status_file)?;
-    let socket = daemon::control_socket_path(&status_path);
-    Ok(protocol::request(&socket, request)?)
+    let socket = control_socket_path(&status_path);
+    Ok(send_control(&socket, command)?)
 }
 
 fn print_preview(snapshot: &ScheduleSnapshot, json: bool) -> Result<(), Box<dyn Error>> {

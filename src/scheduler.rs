@@ -6,9 +6,13 @@ use std::fmt;
 use sunrise::{Coordinates, SolarDay, SolarEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Complete monitor state managed and applied by Circadian+.
 pub struct DisplayState {
+    /// VCP brightness (`10`) value.
     pub brightness: u16,
+    /// VCP green gain (`18`) value.
     pub green: u16,
+    /// VCP blue gain (`1A`) value.
     pub blue: u16,
 }
 
@@ -34,10 +38,15 @@ impl fmt::Display for DisplayState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Current stable or transitioning schedule phase.
 pub enum Phase {
+    /// Stable configured daylight state.
     Day,
+    /// Evening transition toward the configured nighttime state.
     TransitioningToNight,
+    /// Stable configured nighttime state.
     Night,
+    /// Morning transition toward the configured daylight state.
     TransitioningToDay,
 }
 
@@ -53,21 +62,34 @@ impl fmt::Display for Phase {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Complete automatic schedule calculation for one wall-clock instant.
 pub struct ScheduleSnapshot {
+    /// Stable or transitioning phase.
     pub phase: Phase,
+    /// Display state desired at the sampled instant.
     pub desired: DisplayState,
+    /// Stable endpoint of the active phase or transition.
     pub target: DisplayState,
+    /// Normalized active-transition progress, or `1.0` in a stable phase.
     pub progress: f64,
+    /// Sunrise for automatic mode, when available.
     pub sunrise: Option<DateTime<Local>>,
+    /// Sunset for automatic mode, when available.
     pub sunset: Option<DateTime<Local>>,
+    /// Morning wall-clock event for fixed mode, when available.
     pub wakeup: Option<DateTime<Local>>,
+    /// Evening wall-clock event for fixed mode, when available.
     pub bedtime: Option<DateTime<Local>>,
+    /// Beginning of the active transition, when transitioning.
     pub transition_start: Option<DateTime<Local>>,
+    /// End of the active transition, when transitioning.
     pub transition_end: Option<DateTime<Local>>,
+    /// Next transition start after the sampled instant.
     pub next_transition: Option<DateTime<Local>>,
 }
 
 #[derive(Debug)]
+/// Failure to validate or evaluate a schedule.
 pub struct ScheduleError(String);
 
 impl ScheduleError {
@@ -84,6 +106,7 @@ impl fmt::Display for ScheduleError {
 
 impl std::error::Error for ScheduleError {}
 
+/// Deterministically maps wall-clock instants to automatic display states.
 pub struct Scheduler {
     config: Config,
     coordinates: Option<Coordinates>,
@@ -131,6 +154,7 @@ impl Scheduler {
     }
 
     #[must_use]
+    /// Return the validated configuration used by this scheduler.
     pub const fn config(&self) -> &Config {
         &self.config
     }
