@@ -1,0 +1,512 @@
+/// The settings: a TOML file, then the `CIRCADIAN_PLUS_*` variables on top, then the checks.
+namespace circadian_plus
+
+/// One line that says what is wrong.
+@derive(Eq, Show)
+pub struct Problem {
+    pub why: str
+}
+
+/// What the monitor shows: the values of the DDC/CI controls 10, 16, 18 and 1A.
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Picture {
+    pub brightness: u16 = 50
+    pub red: u16 = 50
+    pub green: u16 = 50
+    pub blue: u16 = 50
+}
+
+impl Show for Picture {
+    fn show(p: Self, mut s: str) {
+        s.push("brightness=${p.brightness} red=${p.red} green=${p.green} blue=${p.blue}")
+    }
+}
+
+/// Where a day starts and ends: the sun, or the two clock times.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Mode { Auto, Fixed }
+
+/// Which part of a transition falls on its event.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Anchor { Start, Center, End }
+
+@derive(std.Json)
+pub struct Schedule {
+    pub wakeup: str = "07:00"
+    pub bedtime: str = "22:00"
+}
+
+@derive(std.Json)
+pub struct Monitor {
+    pub manufacturer: str = ""
+    pub model: str = ""
+    pub serial: str = ""
+    pub ddcutil_path: str = "/usr/bin/ddcutil"
+    pub command_timeout_seconds: u64 = 15
+    pub maximum: Picture = Picture { brightness: 100, red: 100, green: 100, blue: 100 }
+}
+
+@derive(std.Json)
+pub struct Transition {
+    pub morning_duration_minutes: u64 = 60
+    pub evening_duration_minutes: u64 = 180
+    pub morning_anchor: Anchor = Anchor.Start
+    pub evening_anchor: Anchor = Anchor.Start
+    pub easing: str = "smooth"
+}
+
+@derive(std.Json)
+pub struct Daemon {
+    pub transition_tick_seconds: u64 = 300
+    pub idle_tick_seconds: u64 = 30
+    pub retry_seconds: u64 = 5
+    pub max_retry_seconds: u64 = 60
+    pub audit_seconds: u64 = 900
+    pub status_file: str = "$$XDG_RUNTIME_DIR/circadian-plus/status.json"
+}
+
+/// Every setting. The names are the names in the file and in `config --json`.
+@derive(std.Json)
+pub struct Config {
+    pub mode: Mode = Mode.Auto
+    pub location: Option<Place> = Option.None
+    pub schedule: Schedule = Schedule {}
+    pub monitor: Monitor = Monitor {}
+    pub day: Picture = Picture {}
+    pub night: Picture = Picture { brightness: 5, red: 50, green: 0, blue: 0 }
+    pub transition: Transition = Transition {}
+    pub daemon: Daemon = Daemon {}
+}
+
+/// Where the settings are: `explicit`, or the first file that exists of the usual places.
+pub fn config_path(explicit: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if explicit is .Some(path) { return path.clone() }
+    let places: Vec<str> = ["circadian-plus.toml"]
+    let base: Option<str> = match full_var("XDG_CONFIG_HOME") {
+        .Some(dir) if dir.starts_with("/") => .Some(dir.clone()),
+        _ => match full_var("HOME") { .Some(home) => .Some(std.path.join(home, ".config")), .None => .None },
+    }
+    if base is .Some(dir) {
+        places.push(std.path.join(dir, "circadian-plus/config.toml"))
+        places.push(std.path.join(dir, "circadian-plus.toml"))
+    }
+    for place in places {
+        let kind = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(place))).ok()
+        if kind is .Some(entry) && entry.kind is .File { return place.clone() }
+    }
+    fail Problem { why: "no config found; create ~/.config/circadian-plus/config.toml or pass --config" }
+}
+
+/// The settings in the file at `path`, with the environment on top, checked.
+pub fn load_config(path: str) -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot read config $path: ${kind.message()}" },
+        std.Malformed { .. } => fail Problem { why: "cannot read config $path: it is not UTF-8 text" },
+    }
+    let config = try { parse_config(text)? } catch {
+        Problem { why } => fail Problem { why: "cannot parse config $path: $why" },
+    }
+    apply_env(mut config)?
+    check_config(config)?
+    config
+}
+
+/// The settings in `text`, not yet checked.
+pub fn parse_config(text: str) -> Config fails { Problem } {
+    let root = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail Problem { why: "line $line, column $col: $msg" },
+    }
+    let config = Config {}
+    for entry in entries_of(root, "the file")? {
+        let value = entry.value
+        match entry.key {
+            "mode" => config.mode = mode_of(text_of(value, "mode")?, "mode")?,
+            "location" => config.location = .Some(place_of(value)?),
+            "schedule" => for e in entries_of(value, "schedule")? {
+                let name = "schedule.${e.key}"
+                match e.key {
+                    "wakeup" => config.schedule.wakeup = text_of(e.value, name)?,
+                    "bedtime" => config.schedule.bedtime = text_of(e.value, name)?,
+                    _ => fail unknown(name),
+                }
+            },
+            "monitor" => read_monitor(value, mut config.monitor)?,
+            "day" => config.day = picture_of(value, "day")?,
+            "night" => config.night = picture_of(value, "night")?,
+            "transition" => read_transition(value, mut config.transition)?,
+            "daemon" => read_daemon(value, mut config.daemon)?,
+            _ => fail unknown(entry.key),
+        }
+    }
+    config
+}
+
+priv fn read_monitor(value: toml.Value, mut monitor: Monitor) fails { Problem } {
+    for e in entries_of(value, "monitor")? {
+        let name = "monitor.${e.key}"
+        match e.key {
+            "manufacturer" => monitor.manufacturer = text_of(e.value, name)?,
+            "model" => monitor.model = text_of(e.value, name)?,
+            "serial" => monitor.serial = text_of(e.value, name)?,
+            "ddcutil_path" => monitor.ddcutil_path = text_of(e.value, name)?,
+            "command_timeout_seconds" => monitor.command_timeout_seconds = count_of(e.value, name)?,
+            "maximum" => monitor.maximum = picture_of(e.value, name)?,
+            _ => fail unknown(name),
+        }
+    }
+}
+
+priv fn read_transition(value: toml.Value, mut transition: Transition) fails { Problem } {
+    for e in entries_of(value, "transition")? {
+        let name = "transition.${e.key}"
+        match e.key {
+            "morning_duration_minutes" => transition.morning_duration_minutes = count_of(e.value, name)?,
+            "evening_duration_minutes" => transition.evening_duration_minutes = count_of(e.value, name)?,
+            "morning_anchor" => transition.morning_anchor = anchor_of(text_of(e.value, name)?, name)?,
+            "evening_anchor" => transition.evening_anchor = anchor_of(text_of(e.value, name)?, name)?,
+            "easing" => transition.easing = text_of(e.value, name)?,
+            _ => fail unknown(name),
+        }
+    }
+}
+
+priv fn read_daemon(value: toml.Value, mut daemon: Daemon) fails { Problem } {
+    for e in entries_of(value, "daemon")? {
+        let name = "daemon.${e.key}"
+        match e.key {
+            "transition_tick_seconds" => daemon.transition_tick_seconds = count_of(e.value, name)?,
+            "idle_tick_seconds" => daemon.idle_tick_seconds = count_of(e.value, name)?,
+            "retry_seconds" => daemon.retry_seconds = count_of(e.value, name)?,
+            "max_retry_seconds" => daemon.max_retry_seconds = count_of(e.value, name)?,
+            "audit_seconds" => daemon.audit_seconds = count_of(e.value, name)?,
+            "status_file" => daemon.status_file = text_of(e.value, name)?,
+            _ => fail unknown(name),
+        }
+    }
+}
+
+priv fn place_of(value: toml.Value) -> Place fails { Problem } {
+    let latitude: Option<f64> = .None
+    let longitude: Option<f64> = .None
+    for e in entries_of(value, "location")? {
+        let name = "location.${e.key}"
+        match e.key {
+            "latitude" => latitude = .Some(number_of(e.value, name)?),
+            "longitude" => longitude = .Some(number_of(e.value, name)?),
+            _ => fail unknown(name),
+        }
+    }
+    let .Some(north) = latitude else { fail Problem { why: "location.latitude is missing" } }
+    let .Some(east) = longitude else { fail Problem { why: "location.longitude is missing" } }
+    Place { latitude: north, longitude: east }
+}
+
+/// A `[day]`, `[night]` or `[monitor.maximum]` table. A value it leaves out is 50.
+priv fn picture_of(value: toml.Value, table: str) -> Picture fails { Problem } {
+    let picture = Picture {}
+    for e in entries_of(value, table)? {
+        let name = "$table.${e.key}"
+        match e.key {
+            "brightness" => picture.brightness = level_of(count_of(e.value, name)?, name)?,
+            "red" => picture.red = level_of(count_of(e.value, name)?, name)?,
+            "green" => picture.green = level_of(count_of(e.value, name)?, name)?,
+            "blue" => picture.blue = level_of(count_of(e.value, name)?, name)?,
+            _ => fail unknown(name),
+        }
+    }
+    picture
+}
+
+priv fn unknown(name: str) -> Problem { Problem { why: "unknown setting $name" } }
+
+priv fn entries_of(value: view toml.Value, name: str) -> [toml.Entry] from { value } fails { Problem } {
+    match value {
+        .Table(entries) => entries,
+        _ => fail Problem { why: "$name must be a table" },
+    }
+}
+
+priv fn text_of(value: toml.Value, name: str) -> str fails { Problem } {
+    match value { .Str(v) => v.clone(), _ => fail Problem { why: "$name must be text in quotes" } }
+}
+
+priv fn count_of(value: toml.Value, name: str) -> u64 fails { Problem } {
+    match value {
+        .Int(v) if v >= 0 => v.to_u64(),
+        _ => fail Problem { why: "$name must be a whole number, 0 or more" },
+    }
+}
+
+priv fn number_of(value: toml.Value, name: str) -> f64 fails { Problem } {
+    match value {
+        .Float(v) => v,
+        .Int(v) => v.to_f64(),
+        _ => fail Problem { why: "$name must be a number" },
+    }
+}
+
+priv fn level_of(n: u64, name: str) -> u16 fails { Problem } {
+    if n > 65535 { fail Problem { why: "$name must be between 0 and 65535" } }
+    n.to_u16()
+}
+
+priv fn mode_of(text: str, name: str) -> Mode fails { Problem } {
+    match text {
+        "auto" => .Auto,
+        "fixed" => .Fixed,
+        _ => fail Problem { why: "$name must be auto or fixed" },
+    }
+}
+
+priv fn anchor_of(text: str, name: str) -> Anchor fails { Problem } {
+    match text {
+        "start" => .Start,
+        "center" => .Center,
+        "end" => .End,
+        _ => fail Problem { why: "$name must be start, center, or end" },
+    }
+}
+
+/// Puts the `CIRCADIAN_PLUS_*` variables over the settings of the file.
+pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
+    if setting("MODE") is .Some(v) { config.mode = mode_of(v.ascii_lower_str(), "CIRCADIAN_PLUS_MODE")? }
+
+    let latitude = env_number("LATITUDE")?
+    let longitude = env_number("LONGITUDE")?
+    if config.location is .Some(place) {
+        config.location = .Some(Place { latitude: latitude ?? place.latitude, longitude: longitude ?? place.longitude })
+    } else if latitude is .Some(north) && longitude is .Some(east) {
+        config.location = .Some(Place { latitude: north, longitude: east })
+    } else if latitude.is_some() || longitude.is_some() {
+        fail Problem {
+            why: "CIRCADIAN_PLUS_LATITUDE and CIRCADIAN_PLUS_LONGITUDE must be set together when [location] is absent"
+        }
+    }
+
+    env_text("MONITOR_MFG", mut config.monitor.manufacturer)
+    env_text("MONITOR_MODEL", mut config.monitor.model)
+    env_text("MONITOR_SERIAL", mut config.monitor.serial)
+    env_text("DDCUTIL_PATH", mut config.monitor.ddcutil_path)
+    env_count("DDCUTIL_TIMEOUT", mut config.monitor.command_timeout_seconds)?
+    env_picture("DAY", mut config.day)?
+    env_picture("NIGHT", mut config.night)?
+    env_count("MORNING_DURATION", mut config.transition.morning_duration_minutes)?
+    env_count("EVENING_DURATION", mut config.transition.evening_duration_minutes)?
+    env_text("EASING", mut config.transition.easing)
+    if setting("MORNING_ANCHOR") is .Some(v) {
+        config.transition.morning_anchor = anchor_of(v.ascii_lower_str(), "CIRCADIAN_PLUS_MORNING_ANCHOR")?
+    }
+    if setting("EVENING_ANCHOR") is .Some(v) {
+        config.transition.evening_anchor = anchor_of(v.ascii_lower_str(), "CIRCADIAN_PLUS_EVENING_ANCHOR")?
+    }
+    env_text("WAKEUP", mut config.schedule.wakeup)
+    env_text("BEDTIME", mut config.schedule.bedtime)
+    env_count("TRANSITION_TICK", mut config.daemon.transition_tick_seconds)?
+    env_count("IDLE_TICK", mut config.daemon.idle_tick_seconds)?
+    env_count("RETRY_SECONDS", mut config.daemon.retry_seconds)?
+    env_count("MAX_RETRY_SECONDS", mut config.daemon.max_retry_seconds)?
+    env_count("AUDIT_SECONDS", mut config.daemon.audit_seconds)?
+    env_text("STATUS_FILE", mut config.daemon.status_file)
+}
+
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } { std.sys.Env.var("CIRCADIAN_PLUS_$name") }
+
+priv fn env_text(name: str, mut into: str) needs { std.sys.Env } {
+    if setting(name) is .Some(v) { into = v.clone() }
+}
+
+priv fn env_count(name: str, mut into: u64) needs { std.sys.Env } fails { Problem } {
+    let .Some(v) = setting(name) else { return }
+    into = parse_count(v, "CIRCADIAN_PLUS_$name")?
+}
+
+priv fn env_number(name: str) -> Option<f64> needs { std.sys.Env } fails { Problem } {
+    let .Some(v) = setting(name) else { return .None }
+    .Some(try { std.num.parse_f64(v)? } catch {
+        std.Malformed { .. } => fail Problem { why: "invalid CIRCADIAN_PLUS_$name: $v is not a number" },
+    })
+}
+
+priv fn env_picture(profile: str, mut picture: Picture) needs { std.sys.Env } fails { Problem } {
+    env_level("${profile}_BRIGHTNESS", mut picture.brightness)?
+    env_level("${profile}_RED", mut picture.red)?
+    env_level("${profile}_GREEN", mut picture.green)?
+    env_level("${profile}_BLUE", mut picture.blue)?
+}
+
+priv fn env_level(name: str, mut into: u16) needs { std.sys.Env } fails { Problem } {
+    let .Some(v) = setting(name) else { return }
+    into = level_of(parse_count(v, "CIRCADIAN_PLUS_$name")?, "CIRCADIAN_PLUS_$name")?
+}
+
+/// `text` as a whole number, for `name`.
+priv fn parse_count(text: str, name: str) -> u64 fails { Problem } {
+    try { std.num.parse_u64(text)? } catch {
+        _ => fail Problem { why: "invalid $name: $text is not a whole number" },
+    }
+}
+
+/// Fails with the first setting that can not work.
+pub fn check_config(config: Config) fails { Problem } {
+    let bedtime = clock_of("bedtime", config.schedule.bedtime)?
+    match config.mode {
+        .Auto => {
+            let .Some(place) = config.location else {
+                fail Problem { why: "auto mode requires [location] latitude and longitude" }
+            }
+            let known = place.latitude >= -90.0 && place.latitude <= 90.0
+                && place.longitude >= -180.0 && place.longitude <= 180.0
+            if !known {
+                fail Problem { why: "invalid coordinates: latitude=${place.latitude} longitude=${place.longitude}" }
+            }
+        },
+        .Fixed => if clock_of("wakeup", config.schedule.wakeup)? >= bedtime {
+            fail Problem { why: "fixed wakeup must be earlier than bedtime on the same day" }
+        },
+    }
+
+    within("transition.morning_duration_minutes", config.transition.morning_duration_minutes, 0, 720)?
+    within("transition.evening_duration_minutes", config.transition.evening_duration_minutes, 0, 720)?
+    try { let _ = easing_of(config.transition.easing)? } catch {
+        Problem { why } => fail Problem { why: "invalid transition.easing: $why" },
+    }
+    check_picture("day", config.day, config.monitor.maximum)?
+    check_picture("night", config.night, config.monitor.maximum)?
+
+    filled("monitor.manufacturer", config.monitor.manufacturer)?
+    filled("monitor.model", config.monitor.model)?
+    filled("monitor.ddcutil_path", config.monitor.ddcutil_path)?
+    within("monitor.command_timeout_seconds", config.monitor.command_timeout_seconds, 1, 60)?
+
+    within("daemon.transition_tick_seconds", config.daemon.transition_tick_seconds, 1, 3600)?
+    within("daemon.idle_tick_seconds", config.daemon.idle_tick_seconds, 1, 3600)?
+    within("daemon.retry_seconds", config.daemon.retry_seconds, 1, 3600)?
+    within("daemon.max_retry_seconds", config.daemon.max_retry_seconds, 1, 3600)?
+    within("daemon.audit_seconds", config.daemon.audit_seconds, 1, 86400)?
+    if config.daemon.max_retry_seconds < config.daemon.retry_seconds {
+        fail Problem { why: "daemon.max_retry_seconds must be at least daemon.retry_seconds" }
+    }
+    filled("daemon.status_file", config.daemon.status_file)?
+}
+
+priv fn within(name: str, n: u64, low: u64, high: u64) fails { Problem } {
+    if n < low || n > high { fail Problem { why: "$name must be between $low and $high" } }
+}
+
+priv fn filled(name: str, text: str) fails { Problem } {
+    if text.trim() == "" { fail Problem { why: "$name must not be empty" } }
+}
+
+/// Fails when `picture`, called `name`, has a value above the one in `maximum`.
+pub fn check_picture(name: str, picture: Picture, maximum: Picture) fails { Problem } {
+    within("$name.brightness", picture.brightness.to_u64(), 0, maximum.brightness.to_u64())?
+    within("$name.red", picture.red.to_u64(), 0, maximum.red.to_u64())?
+    within("$name.green", picture.green.to_u64(), 0, maximum.green.to_u64())?
+    within("$name.blue", picture.blue.to_u64(), 0, maximum.blue.to_u64())?
+}
+
+/// A clock time such as `07:00`, in seconds from midnight.
+pub fn clock_of(name: str, text: str) -> i64 fails { Problem } {
+    let wrong = Problem { why: "invalid $name time \"$text\": write it as HH:MM" }
+    let parts = text.trim().split(":")
+    if parts.len() != 2 || !is_clock_part(parts[0]) || !is_clock_part(parts[1]) { fail wrong }
+    let hour = parse_count(parts[0], name)?
+    let minute = parse_count(parts[1], name)?
+    if hour > 23 || minute > 59 { fail wrong }
+    (hour * 3600 + minute * 60).to_i64()
+}
+
+priv fn is_clock_part(text: str) -> bool {
+    let bytes: [u8] = text
+    (bytes.len() == 1 || bytes.len() == 2) && bytes.all({ b => b >= '0' && b <= '9' })
+}
+
+/// `path` with a leading `~` or `$$XDG_RUNTIME_DIR` replaced by the folder that it names.
+pub fn expand_path(path: str) -> str needs { std.sys.Env } fails { Problem } {
+    let cut = (try path.find("/")).ok() ?? path.len()
+    let base = match path[0..cut] {
+        "~" => match full_var("HOME") {
+            .Some(home) => home,
+            .None => fail Problem { why: "home directory is unavailable" },
+        },
+        "$$XDG_RUNTIME_DIR" | "$${XDG_RUNTIME_DIR}" => match full_var("XDG_RUNTIME_DIR") {
+            .Some(dir) => dir,
+            .None => fail Problem { why: "XDG_RUNTIME_DIR is unavailable" },
+        },
+        _ => return path.clone(),
+    }
+    "$base${path[cut..]}"
+}
+
+/// The variable `name`, unless it is missing or empty.
+priv fn full_var(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) { .Some(v) if v != "" => .Some(v.clone()), _ => .None }
+}
+
+/// The settings as a TOML file.
+pub fn Config.to_toml(config: Config) -> str {
+    let place = match config.location {
+        .Some(at) => "\n[location]\nlatitude = ${float(at.latitude)}\nlongitude = ${float(at.longitude)}\n",
+        .None => "",
+    }
+    let monitor = config.monitor
+    let transition = config.transition
+    let daemon = config.daemon
+    """
+    mode = ${word(config.mode)}
+    $place
+    [schedule]
+    wakeup = ${quote(config.schedule.wakeup)}
+    bedtime = ${quote(config.schedule.bedtime)}
+
+    [monitor]
+    manufacturer = ${quote(monitor.manufacturer)}
+    model = ${quote(monitor.model)}
+    serial = ${quote(monitor.serial)}
+    ddcutil_path = ${quote(monitor.ddcutil_path)}
+    command_timeout_seconds = ${monitor.command_timeout_seconds}
+
+    [monitor.maximum]
+    ${table(monitor.maximum)}
+
+    [day]
+    ${table(config.day)}
+
+    [night]
+    ${table(config.night)}
+
+    [transition]
+    morning_duration_minutes = ${transition.morning_duration_minutes}
+    evening_duration_minutes = ${transition.evening_duration_minutes}
+    morning_anchor = ${word(transition.morning_anchor)}
+    evening_anchor = ${word(transition.evening_anchor)}
+    easing = ${quote(transition.easing)}
+
+    [daemon]
+    transition_tick_seconds = ${daemon.transition_tick_seconds}
+    idle_tick_seconds = ${daemon.idle_tick_seconds}
+    retry_seconds = ${daemon.retry_seconds}
+    max_retry_seconds = ${daemon.max_retry_seconds}
+    audit_seconds = ${daemon.audit_seconds}
+    status_file = ${quote(daemon.status_file)}
+
+    """
+}
+
+priv fn table(p: Picture) -> str {
+    "brightness = ${p.brightness}\nred = ${p.red}\ngreen = ${p.green}\nblue = ${p.blue}"
+}
+
+priv fn quote(text: str) -> str { toml.format_toml_string(text) }
+
+/// The name of a choice, in quotes, as JSON and TOML both write it.
+priv fn word<T: std.Json>(choice: T) -> str { std.json.encode(choice) }
+
+priv fn float(x: f64) -> str {
+    let s = ""
+    s.push_f64_shortest(x)
+    if s.contains(".") || s.contains("e") { s } else { "$s.0" }
+}

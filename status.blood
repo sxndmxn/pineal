@@ -1,0 +1,122 @@
+/// What the daemon says: the status file, the answers on the control socket, and their text.
+namespace circadian_plus
+
+/// The whole state of the daemon. `schema_version` goes up when a field changes its meaning.
+@derive(Eq, std.Json)
+pub struct Status {
+    pub schema_version: u64 = 2
+    pub updated_at: str
+    pub mode: Mode
+    pub phase: Phase
+    pub desired: Picture
+    pub actual: Option<Picture>
+    pub target: Picture
+    pub progress: f64
+    pub override_mode: Hold
+    pub sunrise: Option<str>
+    pub sunset: Option<str>
+    pub wakeup: Option<str>
+    pub bedtime: str
+    pub transition_start: Option<str>
+    pub transition_end: Option<str>
+    pub next_transition: Option<str>
+    pub last_verified_at: Option<str>
+    pub last_error: Option<str>
+}
+
+/// The answer of `preview --json`: the schedule alone, without a daemon.
+@derive(std.Json)
+pub struct Preview {
+    pub phase: Phase
+    pub desired: Picture
+    pub target: Picture
+    pub progress: f64
+    pub sunrise: Option<str>
+    pub sunset: Option<str>
+    pub wakeup: Option<str>
+    pub bedtime: str
+    pub transition_start: Option<str>
+    pub transition_end: Option<str>
+    pub next_transition: Option<str>
+}
+
+pub fn status_of(keeper: Keeper, plan: Plan, here: Here) -> Status {
+    let shown = preview_of(plan, here.zone)
+    Status {
+        updated_at: moment_text(here.now, here.zone),
+        mode: keeper.config.mode,
+        phase: shown.phase,
+        desired: shown.desired,
+        actual: keeper.actual,
+        target: shown.target,
+        progress: shown.progress,
+        override_mode: keeper.hold,
+        sunrise: shown.sunrise,
+        sunset: shown.sunset,
+        wakeup: shown.wakeup,
+        bedtime: shown.bedtime,
+        transition_start: shown.transition_start,
+        transition_end: shown.transition_end,
+        next_transition: shown.next_transition,
+        last_verified_at: maybe_text(keeper.verified_at, here.zone),
+        last_error: keeper.error.clone(),
+    }
+}
+
+pub fn preview_of(plan: Plan, zone: time.TimeZone) -> Preview {
+    Preview {
+        phase: plan.phase,
+        desired: plan.desired,
+        target: plan.target,
+        progress: plan.progress,
+        sunrise: maybe_text(plan.sunrise, zone),
+        sunset: maybe_text(plan.sunset, zone),
+        wakeup: maybe_text(plan.wakeup, zone),
+        bedtime: moment_text(plan.bedtime, zone),
+        transition_start: maybe_text(plan.transition_start, zone),
+        transition_end: maybe_text(plan.transition_end, zone),
+        next_transition: maybe_text(plan.next_transition, zone),
+    }
+}
+
+priv fn maybe_text(moment: Option<i64>, zone: time.TimeZone) -> Option<str> {
+    match moment { .Some(at) => .Some(moment_text(at, zone)), .None => .None }
+}
+
+/// The preview as `name=value` lines.
+pub fn Preview.text(p: Preview) -> str {
+    let out = "phase=${name_of(p.phase)}\ndesired=${p.desired}\ntarget=${p.target}\nprogress=${std.text.fmt_f64_fixed(p.progress, 3)}\n"
+    push_line(mut out, "sunrise", p.sunrise)
+    push_line(mut out, "sunset", p.sunset)
+    push_line(mut out, "wakeup", p.wakeup)
+    out.push("bedtime=${p.bedtime}\n")
+    push_line(mut out, "transition_start", p.transition_start)
+    push_line(mut out, "transition_end", p.transition_end)
+    push_line(mut out, "next_transition", p.next_transition)
+    out
+}
+
+/// The status as `name=value` lines.
+pub fn Status.text(s: Status) -> str {
+    let actual = match s.actual { .Some(picture) => "$picture", .None => "unknown" }
+    let out = "mode=${name_of(s.mode)}\nphase=${name_of(s.phase)}\ndesired=${s.desired}\nactual=$actual\ntarget=${s.target}\n"
+    out.push("progress=${std.text.fmt_f64_fixed(s.progress, 3)}\noverride=${name_of(s.override_mode)}\n")
+    push_line(mut out, "sunrise", s.sunrise)
+    push_line(mut out, "sunset", s.sunset)
+    push_line(mut out, "wakeup", s.wakeup)
+    out.push("bedtime=${s.bedtime}\n")
+    push_line(mut out, "transition_start", s.transition_start)
+    push_line(mut out, "transition_end", s.transition_end)
+    push_line(mut out, "next_transition", s.next_transition)
+    out.push("updated_at=${s.updated_at}\n")
+    push_line(mut out, "last_verified_at", s.last_verified_at)
+    push_line(mut out, "error", s.last_error)
+    out
+}
+
+priv fn push_line(mut out: str, name: str, value: Option<str>) {
+    if value is .Some(text) { out.push("$name=$text\n") }
+}
+
+/// The name of a choice as the JSON writes it, without the quotes.
+priv fn name_of<T: std.Json>(choice: T) -> str { std.json.encode(choice).trim_matches("\"") }

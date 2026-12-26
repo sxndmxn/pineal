@@ -1,0 +1,157 @@
+namespace circadian_plus
+
+/// A monitor in memory. It says `lie` in place of what it shows, when there is one.
+@derive(Copy)
+priv struct Screen {
+    shown: Picture = Picture {}
+    writes: u64 = 0
+    broken: bool = false
+    lie: Option<Picture> = Option.None
+}
+
+priv service ScreenControl {
+    fn change(shown: Picture, broken: bool, lie: Option<Picture>);
+    fn screen() -> Screen;
+}
+
+priv layer Panel.Memory: Panel, ScreenControl {
+    let state: std.sync.Shared<std.sync.Mutex<Screen>> = std.sync.Shared.new_mutex<Screen>(Screen {})
+
+    fn apply(picture: Picture) -> Picture fails { Problem } {
+        let result: Result<Picture, Problem> = state.with_mutex { mut s =>
+            if s.broken { .Err(Problem { why: "no monitor" }) } else {
+                s.writes += 1
+                s.shown = picture
+                .Ok(s.lie ?? picture)
+            }
+        }
+        result?
+    }
+    fn read() -> Picture fails { Problem } {
+        let result: Result<Picture, Problem> = state.with_mutex { mut s =>
+            if s.broken { .Err(Problem { why: "no monitor" }) } else { .Ok(s.shown) }
+        }
+        result?
+    }
+    fn change(shown: Picture, broken: bool, lie: Option<Picture>) {
+        state.with_mutex { mut s => s = Screen { shown, broken, lie, writes: s.writes } }
+    }
+    fn screen() -> Screen {
+        state.with_mutex { mut s => s }
+    }
+}
+
+/// Always at noon of a day with fixed times.
+priv fn noon() -> Here { Here { now: (20614 * DAY + DAY / 2) * SECOND, zone: time.TimeZone.utc() } }
+
+priv fn keeper() -> Keeper { Keeper { config: Config { mode: .Fixed } } }
+
+test "keeper: writes only when something is to change" {
+    provide { Panel.Memory } {
+        let k = keeper()
+        let _ = k.follow(noon())?
+        let _ = k.follow(noon())?
+        assert ScreenControl.screen().writes == 1
+        assert k.actual == .Some(k.config.day) && k.error is .None && k.verified_at == .Some(noon().now)
+        let _ = k.handle(.Status, noon())?
+        let _ = k.handle(.Refresh, noon())?
+        assert ScreenControl.screen().writes == 1
+    }
+}
+
+test "keeper: a check corrects a change from outside" {
+    provide { Panel.Memory } {
+        let k = keeper()
+        let _ = k.follow(noon())?
+        ScreenControl.change(k.config.night, false, .None)
+        let _ = k.audit(noon())?
+        assert ScreenControl.screen().shown == k.config.day
+        let _ = k.audit(noon())?
+        assert ScreenControl.screen().writes == 2
+    }
+}
+
+test "keeper: a pause holds, a person decides, and resume gives back" {
+    provide { Panel.Memory } {
+        let k = keeper()
+        let mine = Picture { brightness: 10, red: 80, green: 0, blue: 0 }
+        let plan = k.handle(.Set(mine), noon())?
+        assert k.hold == .Manual && plan.desired == mine && plan.target == mine
+        let _ = k.handle(.Pause, noon())?
+        assert k.hold == .Paused && k.held == .Some(mine)
+        let _ = k.handle(.Night, noon())?
+        assert k.hold == .Manual && ScreenControl.screen().shown == k.config.night
+        let _ = k.handle(.Resume, noon())?
+        assert k.hold == .Automatic && ScreenControl.screen().shown == k.config.day
+        assert (try k.handle(.Set(Picture { red: 101 }), noon())) == .Err(Problem { why: "state.red must be between 0 and 100" })
+        assert k.hold == .Automatic
+    }
+}
+
+test "keeper: an error stays until a try succeeds" {
+    provide { Panel.Memory } {
+        let k = keeper()
+        ScreenControl.change(Picture {}, true, .None)
+        let _ = k.follow(noon())?
+        assert k.error == .Some("no monitor") && k.actual is .None
+        let _ = k.handle(.Night, noon())?
+        assert k.error == .Some("no monitor") && k.held == .Some(k.config.night)
+
+        ScreenControl.change(Picture {}, false, .Some(Picture {}))
+        let _ = k.follow(noon())?
+        assert (k.error ?? "").contains("unexpected state") && k.actual == .Some(Picture {})
+        ScreenControl.change(Picture {}, false, .None)
+        let _ = k.follow(noon())?
+        assert k.error is .None && ScreenControl.screen().shown == k.config.night
+    }
+}
+
+test "daemon: the wait after errors doubles up to its limit" {
+    let daemon = Daemon { retry_seconds: 5, max_retry_seconds: 60 }
+    let waits = [retry_seconds(daemon, n) for n in 1..8]
+    assert waits == [5, 10, 20, 40, 60, 60, 60]
+}
+
+test "protocol: requests read back as they were" {
+    for request in [Request.Status, .Refresh, .Pause, .Resume, .Day, .Night, .Set(Picture { brightness: 1, red: 2, green: 3, blue: 4 })] {
+        assert parse_request("${request.line()}\n")? == request
+    }
+}
+
+test "protocol: refuses what it does not know" {
+    assert (try parse_request(" \n")) == .Err(Problem { why: "empty request" })
+    assert (try parse_request("status now")) == .Err(Problem { why: "unexpected request arguments" })
+    assert (try parse_request("set 1 2 3")) == .Err(Problem { why: "set requires blue" })
+    assert (try parse_request("off")) == .Err(Problem { why: "unknown command \"off\"" })
+    assert (try parse_request("set 1 2 3 70000")).is_err()
+}
+
+test "protocol: the socket stands beside the status file" {
+    assert socket_path("/run/user/1/c/status.json") == "/run/user/1/c/control.sock"
+    assert socket_path("status.json") == "./control.sock"
+}
+
+test "status: goes to JSON and back" {
+    let k = keeper()
+    let status = status_of(k, k.plan(noon())?, noon())
+    let json = std.json.encode(status)
+    assert json.contains("\"override_mode\":\"automatic\"") && json.contains("\"sunrise\":null")
+    assert json.contains("\"bedtime\":\"2026-06-10T22:00:00+00:00\"")
+    assert std.json.decode<Status>(json)? == status
+    assert status.text().contains("actual=unknown\n")
+}
+
+test "command line: options stand on both sides of the command" {
+    let args = parse_args(["--config", "x.toml", "--quiet", "night"])?
+    assert args.command == "night" && args.config == .Some("x.toml") && args.loudness == .Quiet
+    let after = parse_args(["status", "--json", "-c", "y.toml"])?
+    assert after.command == "status" && after.json && after.config == .Some("y.toml")
+    assert parse_args([])?.command == "daemon"
+    assert parse_args(["set", "--brightness=1", "--red", "2", "--green", "3", "--blue", "4"])?.picture
+        == Picture { brightness: 1, red: 2, green: 3, blue: 4 }
+}
+
+test "command line: refuses what makes no sense" {
+    let lines = ["nigth", "day night", "--fast", "-c", "--json=1", "-q -v", "set --red 5", "day --red 5", "set --brightness x --red 1 --green 1 --blue 1"]
+    for line in lines { assert (try parse_args(line.split(" "))).is_err() }
+}

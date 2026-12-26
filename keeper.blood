@@ -1,0 +1,91 @@
+/// Keeps the monitor on the schedule, or on the picture that a person asked for.
+namespace circadian_plus
+
+/// Who decides the picture: the schedule, a pause, or a person.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Hold { Automatic, Paused, Manual }
+
+pub struct Keeper {
+    pub config: Config
+    pub hold: Hold = Hold.Automatic
+    /// The picture to hold until `resume`.
+    pub held: Option<Picture> = Option.None
+    /// The last picture that the monitor said it shows.
+    pub actual: Option<Picture> = Option.None
+    pub verified_at: Option<i64> = Option.None
+    pub error: Option<str> = Option.None
+}
+
+/// The plan with a held picture in place of the scheduled one.
+pub fn Keeper.plan(keeper: Keeper, here: Here) -> Plan fails { Problem } {
+    let plan = plan_at(keeper.config, here)?
+    if keeper.held is .Some(picture) {
+        plan.desired = picture
+        plan.target = picture
+    }
+    plan
+}
+
+/// Sets the monitor when it does not show the wanted picture, or when the last try failed.
+pub fn Keeper.follow(mut keeper: Keeper, here: Here) -> Plan needs { Panel } fails { Problem } {
+    let plan = keeper.plan(here)?
+    if keeper.actual != .Some(plan.desired) || keeper.error.is_some() { show(mut keeper, plan.desired, here.now) }
+    plan
+}
+
+/// Reads the monitor, and sets it when something else changed it.
+pub fn Keeper.audit(mut keeper: Keeper, here: Here) -> Plan needs { Panel } fails { Problem } {
+    let plan = keeper.plan(here)?
+    try {
+        let actual = Panel.read()?
+        keeper.actual = .Some(actual)
+        keeper.verified_at = .Some(here.now)
+        keeper.error = .None
+        if actual != plan.desired { show(mut keeper, plan.desired, here.now) }
+    } catch {
+        Problem { why } => keeper.error = .Some(why),
+    }
+    plan
+}
+
+/// Does what `request` asks. `Status` and `Refresh` never touch the monitor here.
+pub fn Keeper.handle(mut keeper: Keeper, request: Request, here: Here) -> Plan needs { Panel } fails { Problem } {
+    match request {
+        .Status | .Refresh => return keeper.plan(here)?,
+        .Pause => {
+            let plan = keeper.follow(here)?
+            keeper.hold = .Paused
+            keeper.held = .Some(keeper.actual ?? plan.desired)
+        },
+        .Resume => {
+            keeper.hold = .Automatic
+            keeper.held = .None
+        },
+        .Day => keeper.keep(keeper.config.day),
+        .Night => keeper.keep(keeper.config.night),
+        .Set(picture) => {
+            check_picture("state", picture, keeper.config.monitor.maximum)?
+            keeper.keep(picture)
+        },
+    }
+    keeper.follow(here)?
+}
+
+priv fn Keeper.keep(mut keeper: Keeper, picture: Picture) {
+    keeper.hold = .Manual
+    keeper.held = .Some(picture)
+}
+
+priv fn show(mut keeper: Keeper, wanted: Picture, now: i64) needs { Panel } {
+    try {
+        let actual = Panel.apply(wanted)?
+        keeper.actual = .Some(actual)
+        keeper.verified_at = .Some(now)
+        keeper.error = if actual == wanted { .None } else {
+            .Some("monitor verified an unexpected state: wanted $wanted; got $actual")
+        }
+    } catch {
+        Problem { why } => keeper.error = .Some(why),
+    }
+}

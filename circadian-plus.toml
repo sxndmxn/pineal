@@ -1,4 +1,4 @@
-# Circadian+ example configuration.
+# Circadian+ example configuration for one DDC/CI monitor.
 mode = "auto"
 
 [location]
@@ -11,32 +11,39 @@ wakeup = "07:00"
 bedtime = "22:00"
 
 [monitor]
-# Display number reported by `ddcutil detect`.
-display = 1
+manufacturer = "ACR"
+model = "Example Monitor"
+# Optional. Add a serial only when manufacturer and model are not unique.
+serial = ""
+ddcutil_path = "/usr/bin/ddcutil"
+command_timeout_seconds = 20
+
+[day]
+brightness = 50
+red = 50
+green = 50
+blue = 50
+
+[night]
+brightness = 5
+red = 50
+green = 30
+blue = 15
 
 [transition]
-duration_minutes = 120
+morning_duration_minutes = 120
+evening_duration_minutes = 120
 # start: event begins the transition
 # center: event is the transition midpoint
 # end: event finishes the transition
 morning_anchor = "end"
-evening_anchor = "start"
+evening_anchor = "end"
 easing = "smooth"
 
-# Raw DDC/CI values. Confirm the supported maxima with:
-# ddcutil getvcp --display 1 10 18 1A
-[day]
-brightness = 50
-green = 100
-blue = 100
-
-[night]
-brightness = 5
-green = 0
-blue = 0
-
 [daemon]
-transition_tick_seconds = 5
+transition_tick_seconds = 300
 idle_tick_seconds = 30
 retry_seconds = 5
+max_retry_seconds = 60
+audit_seconds = 900
 status_file = "$XDG_RUNTIME_DIR/circadian-plus/status.json"

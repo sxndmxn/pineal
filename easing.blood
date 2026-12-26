@@ -1,0 +1,77 @@
+/// The curves that a change of the monitor can follow.
+namespace circadian_plus
+
+/// How progress through a transition becomes progress of the picture.
+@derive(Copy, Eq, Show)
+pub enum Easing {
+    Linear
+    EaseIn
+    EaseOut
+    EaseInOut
+    Sine
+    Smooth
+    Smoother
+    Bezier { x1: f64, y1: f64, x2: f64, y2: f64 }
+}
+
+/// Reads an easing as the config writes it: a name, or `cubic_bezier(x1, y1, x2, y2)`.
+pub fn easing_of(text: str) -> Easing fails { Problem } {
+    match text {
+        "linear" => .Linear,
+        "ease_in" => .EaseIn,
+        "ease_out" => .EaseOut,
+        "ease_in_out" => .EaseInOut,
+        "sine" => .Sine,
+        "smooth" => .Smooth,
+        "smoother" => .Smoother,
+        _ => bezier_of(text)?,
+    }
+}
+
+priv fn bezier_of(text: str) -> Easing fails { Problem } {
+    let unknown = "expected a named curve or cubic_bezier(x1,y1,x2,y2)"
+    let whole = text.trim()
+    if !whole.starts_with("cubic_bezier(") || !whole.ends_with(")") { fail Problem { why: unknown } }
+    let points: Vec<f64> = []
+    let inside = whole[13..whole.len() - 1].clone()
+    for part in inside.split(",") {
+        points.push(try { std.num.parse_f64(part.trim())? } catch { std.Malformed { .. } => fail Problem { why: unknown } })
+    }
+    if points.len() != 4 { fail Problem { why: unknown } }
+    let x_fits = points[0] >= 0.0 && points[0] <= 1.0 && points[2] >= 0.0 && points[2] <= 1.0
+    if !x_fits || !std.f64.is_finite(points[1]) || !std.f64.is_finite(points[3]) {
+        fail Problem { why: "Bezier x coordinates must be in 0..=1 and y coordinates must be finite" }
+    }
+    .Bezier { x1: points[0], y1: points[1], x2: points[2], y2: points[3] }
+}
+
+/// Progress along the curve at `progress`; both are from 0 to 1.
+pub fn Easing.at(easing: Easing, progress: f64) -> f64 {
+    let p = std.f64.clamp(progress, 0.0, 1.0)
+    match easing {
+        .Linear => p,
+        .EaseIn => p * p,
+        .EaseOut => p * (2.0 - p),
+        .EaseInOut => if p < 0.5 { 2.0 * p * p } else { (4.0 - 2.0 * p) * p - 1.0 },
+        .Sine => (1.0 - std.f64.cos(p * PI)) / 2.0,
+        .Smooth => p * p * (3.0 - 2.0 * p),
+        .Smoother => p * p * p * (p * (6.0 * p - 15.0) + 10.0),
+        .Bezier { x1, y1, x2, y2 } => {
+            // The curve never goes back in x, so halving finds the point of it above `p`.
+            let low: f64 = 0.0
+            let high: f64 = 1.0
+            for _ in 0..52 {
+                let middle = (low + high) / 2.0
+                if cubic(x1, x2, middle) < p { low = middle } else { high = middle }
+            }
+            std.f64.clamp(cubic(y1, y2, high), 0.0, 1.0)
+        },
+    }
+}
+
+/// One coordinate of a Bezier curve from 0 to 1 with the control values `a` and `b`.
+priv fn cubic(a: f64, b: f64, t: f64) -> f64 {
+    let c = 3.0 * a
+    let d = 3.0 * (b - a) - c
+    (((1.0 - c - d) * t + d) * t + c) * t
+}

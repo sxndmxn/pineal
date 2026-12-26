@@ -4,6 +4,18 @@ All notable changes to Circadian+ are documented here.
 
 ## [Unreleased]
 
+### Rewritten in Blood (0.5.0)
+
+- Replaced the Rust program with one in Blood. The commands, the settings, the
+  status JSON and the control socket are the same as in the last Rust version
+  on the author's computer. Compared with the code that was here, that adds the
+  red gain, `refresh`, the regular check of the monitor and `monitor.maximum`.
+- A command now waits as long as a slow monitor can need. It gave up after 2
+  seconds before, while the change still went on.
+- The daemon ends cleanly on SIGTERM, and sleeps between changes. It woke 5
+  times a second before.
+- A wakeup or bedtime that a clock change skips is no longer an error.
+
 ### Changed
 
 - Replaced Hyprsunset color-temperature control with direct `ddcutil` writes

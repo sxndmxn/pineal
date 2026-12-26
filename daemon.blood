@@ -1,0 +1,214 @@
+/// The program that stays: it follows the schedule, checks the monitor, and answers requests.
+///
+/// It sleeps until the next change, a request or a signal, so it does no work in between.
+namespace circadian_plus
+
+/// The part of a file mode that says what the file is, and its value for a socket.
+priv const FILE_TYPE: u16 = 0o170000
+priv const SOCKET: u16 = 0o140000
+priv const LISTENER: u64 = 1
+priv const SIGNAL: u64 = 2
+priv const SECOND_NS: u64 = 1_000_000_000
+/// How long a client may take to send its line.
+priv const REQUEST_LIMIT: u64 = 2 * SECOND_NS
+
+/// How much the daemon writes to the journal.
+@derive(Copy, Eq)
+pub enum Loudness { Quiet, Normal, Verbose }
+
+priv struct Daemon.State {
+    keeper: Keeper
+    status_path: str
+    loudness: Loudness
+    zone: time.TimeZone
+    next_step: u64
+    next_audit: u64
+    failures: u64 = 0
+    /// The last error in the journal, so that each one is written once.
+    reported: Option<str> = Option.None
+}
+
+/// Runs until SIGTERM, SIGINT or SIGHUP. Only a second daemon, a bad path or an impossible
+/// schedule ends it early; a monitor that does not answer is tried again.
+pub fn run_daemon(config: Config, loudness: Loudness)
+    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { Problem }
+{
+    let status_path = expand_path(config.daemon.status_file)?
+    let socket = socket_path(status_path)
+    let now = std.sys.Clock.now()
+    let state = Daemon.State {
+        keeper: Keeper { config: config.clone() },
+        status_path,
+        loudness,
+        zone: local_zone()?,
+        next_step: now,
+        next_audit: now + config.daemon.audit_seconds * SECOND_NS,
+    }
+    let listener = claim_socket(socket)?
+    defer { std.sys.Net.close_quiet(move listener) }
+    defer { std.sys.Fs.remove(socket) ?? () }
+    try { serve(mut state, listener)? } catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "control socket failed: ${kind.message()}" },
+        Problem { why } => fail Problem { why },
+    }
+}
+
+priv fn serve(mut state: Daemon.State, listener: std.os.Fd)
+    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { Problem, std.sys.IoError }
+{
+    std.sys.Net.set_nonblocking(listener, true)?
+    let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL }, readable)?
+    }
+
+    loop {
+        step(mut state)?
+        let wake = std.num.min(state.next_step, state.next_audit)
+        let now = std.sys.Clock.now()
+        let events: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut poll, mut events, .Some(if wake > now { wake - now } else { 0 }))?
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
+        answer_all(mut state, listener)?
+    }
+}
+
+/// Follows the schedule, or checks the monitor, when it is time to.
+priv fn step(mut state: Daemon.State)
+    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem }
+{
+    let now = std.sys.Clock.now()
+    let is_audit = now >= state.next_audit
+    if !is_audit && now < state.next_step { return }
+    let here = state.look()
+    let plan = if is_audit {
+        state.next_audit = now + state.keeper.config.daemon.audit_seconds * SECOND_NS
+        state.keeper.audit(here)?
+    } else {
+        state.keeper.follow(here)?
+    }
+    state.failures = if state.keeper.error is .Some(_) { state.failures + 1 } else { 0 }
+    state.report()
+    publish(state.status_path, status_of(state.keeper, plan, here))?
+    state.next_step = std.sys.Clock.now() + state.wait_after(plan)
+}
+
+/// The time now. The zone is read again each time, so a trip or a new `$$TZ` file counts at once.
+priv fn Daemon.State.look(mut state: Daemon.State) -> Here needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    state.zone = try { local_zone()? } catch { Problem { .. } => state.zone.clone() }
+    Here { now: std.time.wall_ns(), zone: state.zone.clone() }
+}
+
+/// Nanoseconds until the next step: soon after an error, at a tick or a boundary otherwise.
+priv fn Daemon.State.wait_after(state: Daemon.State, plan: Plan) -> u64 needs { std.sys.Clock } {
+    let daemon = state.keeper.config.daemon.clone()
+    if state.keeper.error is .Some(_) {
+        return retry_seconds(daemon, state.failures) * SECOND_NS
+    }
+    let moves = plan.phase is .TransitioningToDay | .TransitioningToNight
+    let tick = if moves { daemon.transition_tick_seconds } else { daemon.idle_tick_seconds }
+    let regular = tick * SECOND_NS
+    let left = match plan.next_transition { .Some(edge) => edge - std.time.wall_ns(), .None => 0 }
+    if left <= 0 { regular } else { std.num.max(std.num.min(left.to_u64(), regular), SECOND_NS) }
+}
+
+/// The wait after `failures` errors in a row: it doubles up to the longest one.
+pub fn retry_seconds(daemon: Daemon, failures: u64) -> u64 {
+    let wait = daemon.retry_seconds
+    for _ in 1..failures {
+        if wait >= daemon.max_retry_seconds { break }
+        wait = std.num.min(wait * 2, daemon.max_retry_seconds)
+    }
+    wait
+}
+
+/// Writes a new error to the journal, and that the monitor answers again.
+priv fn Daemon.State.report(mut state: Daemon.State) needs { std.sys.Stdio } {
+    if state.keeper.error == state.reported { return }
+    match state.keeper.error {
+        .Some(why) => if state.loudness != .Quiet { std.sys.Stdio.eprintln("circadian-plus: monitor update failed: $why") },
+        .None => if state.loudness == .Verbose { std.sys.Stdio.eprintln("circadian-plus: the monitor answers again") },
+    }
+    state.reported = state.keeper.error.clone()
+}
+
+/// Answers every client that waits.
+priv fn answer_all(mut state: Daemon.State, listener: std.os.Fd)
+    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { std.sys.IoError }
+{
+    loop {
+        let client = try { std.sys.Unix.accept(listener)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return,
+            _ => ?,
+        }
+        defer { std.sys.Net.close_quiet(move client) }
+        answer(mut state, client)
+    }
+}
+
+priv fn answer(mut state: Daemon.State, client: std.os.Fd)
+    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+{
+    let reply = try {
+        let line = receive(client, REQUEST_LIMIT)?.to_str()?
+        let request = parse_request(line)?
+        let here = state.look()
+        let plan = state.keeper.handle(request, here)?
+        let status = status_of(state.keeper, plan, here)
+        publish(state.status_path, status)?
+        let now = std.sys.Clock.now()
+        if request is .Refresh {
+            state.next_audit = now
+            state.failures = 0
+        }
+        state.next_step = std.num.min(state.next_step, now + state.wait_after(plan))
+        // A request that only asks succeeds also while the monitor does not answer.
+        let failed = !(request is .Status | .Refresh) && status.last_error.is_some()
+        Reply { ok: !failed, error: if failed { status.last_error.clone() } else { .None }, status: .Some(status) }
+    } catch {
+        Problem { why } => Reply { ok: false, status: .None, error: .Some(why) },
+        std.sys.IoError { kind, .. } => Reply { ok: false, status: .None, error: .Some("cannot read request: ${kind.message()}") },
+        std.Malformed { .. } => Reply { ok: false, status: .None, error: .Some("cannot read request: it is not UTF-8 text") },
+    }
+    // The client may be gone already; the monitor did what it asked for all the same.
+    let _ = (try std.sys.Net.send(client, std.json.encode(reply))).ok()
+}
+
+/// Puts `status` in the status file in one move, readable by its owner only.
+priv fn publish(path: str, status: Status) needs { std.sys.Fs } fails { Problem } {
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(status)))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot write $path: ${kind.message()}" },
+    }
+}
+
+/// Opens the control socket, after a check that no other daemon uses it.
+priv fn claim_socket(path: str) -> std.os.Fd
+    needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { Problem }
+{
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        if std.sys.Fs.exists(path)? {
+            if std.sys.Fs.stat(path)?.mode & FILE_TYPE != SOCKET { fail Problem { why: "refusing to replace non-socket control path $path" } }
+            if (try std.sys.Unix.connect(path)) is .Ok(other) {
+                std.sys.Net.close_quiet(move other)
+                fail Problem { why: "another Circadian+ daemon is already listening at $path" }
+            }
+            std.sys.Fs.remove(path)?
+        }
+        std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot open control socket $path: ${kind.message()}" },
+        Problem { why } => fail Problem { why },
+    }
+}

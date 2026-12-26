@@ -1,0 +1,18 @@
+namespace circadian_plus
+
+// The expected times come from the Rust version of Circadian+ and its `sunrise` crate.
+
+test "sun: the times of known days and places" {
+    // Los Angeles, 2026-06-21 and 2026-12-21.
+    assert sun_on(Place { latitude: 34.05, longitude: -118.24 }, 20625) == .Some(Sun { rise: 1782045720, set: 1782097650 })
+    assert sun_on(Place { latitude: 34.05, longitude: -118.24 }, 20808) == .Some(Sun { rise: 1797864880, set: 1797900451 })
+    // Sydney, 2026-06-21.
+    assert sun_on(Place { latitude: -33.87, longitude: 151.21 }, 20625) == .Some(Sun { rise: 1781989194, set: 1782024821 })
+}
+
+test "sun: no times when it stays up or down all day" {
+    let tromso = Place { latitude: 69.65, longitude: 18.96 }
+    assert sun_on(tromso, 20625) is .None
+    assert sun_on(tromso, 20808) is .None
+    assert sun_on(tromso, 20720) is .Some(_)
+}

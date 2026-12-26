@@ -1,0 +1,224 @@
+/// What the monitor should show at a moment, from the settings alone.
+///
+/// A morning and an evening transition belong to each day. Every moment here is in nanoseconds
+/// since 1970 UTC, the way `Clock.wall` gives it.
+namespace circadian_plus
+
+priv const SECOND: i64 = 1_000_000_000
+priv const DAY: i64 = 86400
+priv const ZERO: std.text.Char = 48
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Phase { Day, TransitioningToNight, Night, TransitioningToDay }
+
+/// A moment, and the time zone that its clocks are in.
+pub struct Here {
+    pub now: i64
+    pub zone: time.TimeZone
+}
+
+/// The automatic state at one moment.
+@derive(Eq, Show)
+pub struct Plan {
+    pub phase: Phase
+    /// What the monitor should show now.
+    pub desired: Picture
+    /// Where the running transition ends.
+    pub target: Picture
+    pub progress: f64 = 1.0
+    pub sunrise: Option<i64> = Option.None
+    pub sunset: Option<i64> = Option.None
+    pub wakeup: Option<i64> = Option.None
+    pub bedtime: i64
+    pub transition_start: Option<i64> = Option.None
+    pub transition_end: Option<i64> = Option.None
+    pub next_transition: Option<i64> = Option.None
+}
+
+/// One transition: `end` is where the curve ends, `cut` is where bedtime stops it.
+@derive(Copy)
+priv struct Window { start: i64, end: i64, cut: i64, evening: bool }
+
+/// The two events that a day turns on.
+@derive(Copy)
+priv struct Events { morning: i64, evening: i64 }
+
+/// The plan for a moment, from checked settings.
+pub fn plan_at(config: Config, here: Here) -> Plan fails { Problem } {
+    let now = here.now
+    let zone = here.zone
+    let today = local_day(here)
+    let events = events_on(config, today, zone)?
+    let bed = clock_of("bedtime", config.schedule.bedtime)?
+    let bedtime = local_moment(today, bed, zone)
+
+    // A transition can reach over midnight, so the days around today count too.
+    let windows: Vec<Window> = []
+    for day in [today - 1, today, today + 1] {
+        let around = events_on(config, day, zone)?
+        let transition = config.transition
+        let morning = window_at(around.morning, transition.morning_duration_minutes, transition.morning_anchor)
+        let evening = window_at(around.evening, transition.evening_duration_minutes, transition.evening_anchor)
+        windows.push(morning)
+        windows.push(Window { cut: std.num.min(evening.end, local_moment(day, bed, zone)), evening: true, ..evening })
+    }
+    windows.sort_by { a, b => a.start.cmp(b.start) }
+    for i in 1..windows.len() {
+        let before = windows[i - 1]
+        if before.start < before.end && before.end > windows[i].start {
+            fail Problem { why: "morning and evening transition windows overlap; shorten a duration" }
+        }
+    }
+
+    let next: Option<i64> = .None
+    let running: Option<Window> = .None
+    for window in windows {
+        for edge in [window.start, window.cut] {
+            if edge > now && (next is .None || edge < (next ?? edge)) { next = .Some(edge) }
+        }
+        if running is .None && now >= window.start && now < window.cut { running = .Some(window) }
+    }
+
+    let is_day = now >= events.morning && now < events.evening && now < bedtime
+    let steady = if is_day { config.day } else { config.night }
+    let solar = config.mode is .Auto
+    let plan = Plan {
+        phase: if is_day { .Day } else { .Night },
+        desired: steady,
+        target: steady,
+        sunrise: if solar { .Some(events.morning) } else { .None },
+        sunset: if solar { .Some(events.evening) } else { .None },
+        wakeup: if solar { .None } else { .Some(events.morning) },
+        bedtime,
+        next_transition: next,
+    }
+    let .Some(window) = running else { return plan }
+
+    let from = if window.evening { config.day } else { config.night }
+    let to = if window.evening { config.night } else { config.day }
+    let progress = std.f64.clamp((now - window.start).to_f64() / (window.end - window.start).to_f64(), 0.0, 1.0)
+    Plan {
+        phase: if window.evening { .TransitioningToNight } else { .TransitioningToDay },
+        desired: blend(from, to, easing_of(config.transition.easing)?.at(progress)),
+        target: to,
+        progress,
+        transition_start: .Some(window.start),
+        transition_end: .Some(window.end),
+        ..plan
+    }
+}
+
+priv fn window_at(event: i64, minutes: u64, anchor: Anchor) -> Window {
+    let length = minutes.to_i64() * 60 * SECOND
+    let start = match anchor {
+        .Start => event,
+        .Center => event - length / 2,
+        .End => event - length,
+    }
+    Window { start, end: start + length, cut: start + length, evening: false }
+}
+
+priv fn events_on(config: Config, day: i64, zone: time.TimeZone) -> Events fails { Problem } {
+    let .Auto = config.mode else {
+        return Events {
+            morning: local_moment(day, clock_of("wakeup", config.schedule.wakeup)?, zone),
+            evening: local_moment(day, clock_of("bedtime", config.schedule.bedtime)?, zone),
+        }
+    }
+    let .Some(place) = config.location else {
+        fail Problem { why: "auto mode requires [location] latitude and longitude" }
+    }
+    let noon = local_moment(day, DAY / 2, zone)
+    let .Some(sun) = sun_on(place, day) else { fail no_sun(day) }
+    let events = Events { morning: sun.rise * SECOND, evening: sun.set * SECOND }
+    // A time zone that does not fit the place would put the sun on another day.
+    let reach = 37 * 3600 * SECOND
+    let fits = std.i64.abs(events.morning - noon) < reach && std.i64.abs(events.evening - noon) < reach
+    if !fits || events.morning >= events.evening { fail no_sun(day) }
+    events
+}
+
+priv fn no_sun(day: i64) -> Problem {
+    let date = std.time.format_date(std.time.civil_from_days(day))
+    Problem { why: "sunrise or sunset does not occur on $date at these coordinates" }
+}
+
+/// The picture at `eased` of the way from `from` to `to`.
+pub fn blend(from: Picture, to: Picture, eased: f64) -> Picture {
+    Picture {
+        brightness: blend_level(from.brightness, to.brightness, eased),
+        red: blend_level(from.red, to.red, eased),
+        green: blend_level(from.green, to.green, eased),
+        blue: blend_level(from.blue, to.blue, eased),
+    }
+}
+
+priv fn blend_level(from: u16, to: u16, eased: f64) -> u16 {
+    std.f64.round(from.to_f64() * (1.0 - eased) + to.to_f64() * eased).to_u16()
+}
+
+/// The time now, in the zone of the computer.
+pub fn look() -> Here needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem } {
+    Here { now: std.time.wall_ns(), zone: local_zone()? }
+}
+
+/// The zone of the computer: `$$TZ`, else `/etc/localtime`, else UTC.
+pub fn local_zone() -> time.TimeZone needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let named = std.sys.Env.var("TZ") ?? ":/etc/localtime"
+    let name = if named.starts_with(":") { named[1..].clone() } else { named }
+    if name == "" { return time.TimeZone.utc() }
+    try {
+        if name.starts_with("/") { time.TimeZone.parse(std.sys.Fs.read(name)?)? } else { time.load_system(name)? }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } if name == "/etc/localtime" => time.TimeZone.utc(),
+        _ => fail Problem { why: "cannot read the time zone $name" },
+    }
+}
+
+/// The day that it is here, counted from 1970-01-01.
+priv fn local_day(here: Here) -> i64 {
+    let secs = here.now.div_floor(SECOND)
+    (secs + here.zone.offset_at(secs).offset_secs.to_i64()).div_floor(DAY)
+}
+
+/// The moment when clocks in `zone` show `clock` seconds after midnight on `day`.
+priv fn local_moment(day: i64, clock: i64, zone: time.TimeZone) -> i64 {
+    let local = day * DAY + clock
+    let offset = match zone.resolve_local(local) {
+        .Unique(only) => only.offset_secs,
+        // The clock shows this time twice; the first one counts.
+        .Ambiguous { earlier, .. } => earlier.offset_secs,
+        // The clock jumps over this time. The old offset lands just as far after the jump.
+        .Gap { before, .. } => before.offset_secs,
+    }
+    (local - offset.to_i64()) * SECOND
+}
+
+/// `moment` in `zone` as RFC 3339 text with the offset of the zone.
+pub fn moment_text(moment: i64, zone: time.TimeZone) -> str {
+    let secs = moment.div_floor(SECOND)
+    let offset = zone.offset_at(secs).offset_secs.to_i64()
+    let local = secs + offset
+    let day = local.div_floor(DAY)
+    let clock = (local - day * DAY).to_u64()
+    let text = "${std.time.format_date(std.time.civil_from_days(day))}T"
+    push_clock(mut text, clock / 3600, clock / 60 % 60)
+    text.push(":")
+    text.push_u64_pad_start(clock % 60, 2, ZERO)
+    let nanos = (moment - secs * SECOND).to_u64()
+    if nanos != 0 {
+        text.push(".")
+        text.push_u64_pad_start(nanos, 9, ZERO)
+    }
+    text.push(if offset < 0 { "-" } else { "+" })
+    let minutes = std.i64.abs(offset).to_u64() / 60
+    push_clock(mut text, minutes / 60, minutes % 60)
+    text
+}
+
+priv fn push_clock(mut text: str, hours: u64, minutes: u64) {
+    text.push_u64_pad_start(hours, 2, ZERO)
+    text.push(":")
+    text.push_u64_pad_start(minutes, 2, ZERO)
+}

@@ -1,0 +1,55 @@
+/// When the sun rises and sets at a place, on a day.
+///
+/// The formula is the one of the MIT-licensed `sunrise` 1.2.1 crate by Nathan Osman, which
+/// Circadian+ used before, so the times are the same to the second.
+namespace circadian_plus
+
+priv const PI: f64 = 3.141592653589793
+priv const DEGREE: f64 = PI / 180.0
+priv const DAY_SECS: f64 = 86400.0
+/// The Julian day of 1970-01-01 00:00 UTC.
+priv const UNIX_JULIAN: f64 = 2440587.5
+/// The Julian day of 2000-01-01 12:00.
+priv const J2000: f64 = 2451545.0
+
+/// Where on Earth, in degrees: north and east are positive.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Place {
+    pub latitude: f64
+    pub longitude: f64
+}
+
+/// Sunrise and sunset, in Unix seconds.
+@derive(Copy, Eq, Show)
+pub struct Sun {
+    pub rise: i64
+    pub set: i64
+}
+
+/// Sunrise and sunset at `place` on `day`, counted in days from 1970-01-01.
+/// `.None` when the sun stays up or down all day.
+pub fn sun_on(place: Place, day: i64) -> Option<Sun> {
+    let julian = (day * 86400 + 43200).to_f64() / DAY_SECS + UNIX_JULIAN - place.longitude / 360.0
+    let since = julian - J2000
+
+    let turn = 2.0 * PI
+    let anomaly = ((357.5291 + 0.98560028 * since) * DEGREE) % turn
+    if anomaly < 0.0 { anomaly += turn }
+    let center = (1.9148 * sin(anomaly) + 0.02 * sin(2.0 * anomaly) + 0.0003 * sin(3.0 * anomaly)) * DEGREE
+    let perihelion = (102.93005 + 0.3179526 * since / 36525.0) * DEGREE
+    let longitude = (anomaly + center + perihelion % turn + 3.0 * PI) % turn
+    let noon = julian + 0.0053 * sin(anomaly) - 0.0069 * sin(2.0 * longitude)
+
+    let tilt = std.f64.asin(0.39779 * sin(longitude))
+    let north = place.latitude * DEGREE
+    // The sun counts as up while its upper edge shows: 5/6 of a degree below the horizon.
+    let height = -sin(DEGREE * 5.0 / 6.0) - sin(north) * sin(tilt)
+    let cosine = height / (std.f64.cos(north) * std.f64.cos(tilt))
+    if !(cosine >= -1.0 && cosine <= 1.0) { return .None }
+    let half_day = std.f64.acos(cosine) / turn
+    .Some(Sun { rise: unix_of(noon - half_day), set: unix_of(noon + half_day) })
+}
+
+priv fn unix_of(julian: f64) -> i64 { ((julian - UNIX_JULIAN) * DAY_SECS).to_i64() }
+
+priv fn sin(x: f64) -> f64 { std.f64.sin(x) }

@@ -1,0 +1,382 @@
+/// Tries a real `circadian-plus` with a pretend monitor, so no real screen changes.
+///
+/// `just trial` builds both programs and runs `./trial ./circadian-plus`. The settings point
+/// `ddcutil_path` at this same program, which then plays `ddcutil`: a folder holds what the
+/// pretend monitor shows, a log of the commands, and files that make it fail.
+namespace circadian_plus.trial
+
+priv const DIR: str = "CIRCADIAN_PLUS_TRIAL"
+priv const SECOND: u64 = 1_000_000_000
+
+/// What went wrong in a scenario.
+priv struct Broken { why: str }
+
+/// One daemon with its own folder and pretend monitor.
+priv linear struct Rig {
+    program: str
+    dir: str
+    daemon: std.sys.IoChild
+}
+
+priv const DAY: str = "50 50 50 50"
+priv const NIGHT: str = "5 50 0 0"
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+{
+    let args = std.os.args()
+    if std.sys.Env.var(DIR) is .Some(dir) {
+        return try { pretend(dir, args)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => 1 }
+    }
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("Usage: trial PATH-OF-CIRCADIAN-PLUS")
+        return 2
+    }
+    let program = args[0]
+    let broken: u64 = 0
+    for name in SCENARIOS {
+        let result = try {
+            run_one(program, name)?
+            "ok"
+        } catch {
+            Broken { why } => why,
+            std.sys.IoError { kind, path } => "$path: ${kind.message()}",
+            std.Malformed { .. } => "a file is not UTF-8 text",
+        }
+        if result != "ok" { broken += 1 }
+        std.sys.Stdio.eprintln("$name: $result")
+    }
+    if broken == 0 { 0 } else { 1 }
+}
+
+// ---- The pretend ddcutil ----
+
+priv fn pretend(dir: str, args: Vec<str>) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed }
+{
+    let log = (try std.sys.Fs.read_text("$dir/log")).ok() ?? ""
+    std.sys.Fs.write("$dir/log", std.bytes.of_str("$log${std.text.join(args, " ")}\n"))?
+    if std.sys.Fs.exists("$dir/slow")? { std.time.sleep(std.time.millis(1500)) }
+    if std.sys.Fs.exists("$dir/broken")? {
+        std.sys.Stdio.eprintln("pretend ddcutil unavailable")
+        return 23
+    }
+    let at: u64 = 0
+    while at < args.len() && args[at] != "setvcp" && args[at] != "getvcp" { at += 1 }
+    if at == args.len() { return 24 }
+    if args[at] == "setvcp" {
+        if !std.sys.Fs.exists("$dir/stuck")? {
+            let shown = "${args[at + 2]} ${args[at + 4]} ${args[at + 6]} ${args[at + 8]}"
+            std.sys.Fs.write("$dir/shown", std.bytes.of_str(shown))?
+        }
+        return 0
+    }
+    let shown = std.sys.Fs.read_text("$dir/shown")?.split_whitespace()
+    std.sys.Stdio.write_out("VCP 10 C ${shown[0]} 100\n")?
+    if std.sys.Fs.exists("$dir/busy")? {
+        std.sys.Fs.remove("$dir/busy")?
+        std.sys.Stdio.write_out("(flock_lock_by_fd              ) Max wait time 0 milliseconds exceeded after 2 flock() calls\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out("VCP 16 C ${shown[1]} 100\nVCP 18 C ${shown[2]} 100\nVCP 1A C ${shown[3]} 100\n")?
+    0
+}
+
+// ---- The scenarios ----
+
+priv const SCENARIOS: [str; 11] = [
+    "a person changes the picture"
+    "a busy monitor is read again, not set again"
+    "a wrong answer after a write is an error"
+    "an outage shows, and the picture returns after it"
+    "a check corrects a change from outside"
+    "refresh keeps a paused picture after sleep"
+    "a new daemon waits for a monitor that is not ready"
+    "bad requests and a second daemon do no harm"
+    "a slow monitor is not an error"
+    "a stop signal ends it cleanly"
+    "a killed daemon leaves nothing in the way"
+]
+
+priv fn run_one(program: str, name: str)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix }
+    fails { Broken, std.sys.IoError, std.Malformed }
+{
+    let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "circadian-plus-trial-${std.sys.Process.pid()}")
+    std.sys.Fs.make_dir_all(dir)?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    put(dir, "shown", DAY)?
+    let audit: u64 = if name == "refresh keeps a paused picture after sleep" { 900 } else { 1 }
+    put(dir, "config.toml", settings(std.sys.Process.self_path()?, dir, audit))?
+    if name.starts_with("an outage") { put(dir, "broken", "")? }
+    let rig = Rig { program: program.clone(), dir: dir.clone(), daemon: start(program, dir)? }
+    defer { stop(move rig) }
+
+    match name {
+        "a person changes the picture" => person(rig)?,
+        "a busy monitor is read again, not set again" => busy(rig)?,
+        "a wrong answer after a write is an error" => stuck(rig)?,
+        "an outage shows, and the picture returns after it" => outage(rig)?,
+        "a check corrects a change from outside" => drift(rig)?,
+        "refresh keeps a paused picture after sleep" => wake(rig)?,
+        "a new daemon waits for a monitor that is not ready" => restart(mut rig)?,
+        "bad requests and a second daemon do no harm" => bad_requests(rig)?,
+        "a slow monitor is not an error" => slow(rig)?,
+        "a stop signal ends it cleanly" => signal(mut rig)?,
+        _ => killed(mut rig)?,
+    }
+}
+
+priv fn person(rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    ready(rig)?
+    let (code, _, err) = rig.call(["set", "--brightness", "101", "--red", "50", "--green", "0", "--blue", "0"])?
+    expect(code != 0 && err.contains("between 0 and 100"), "a value above the maximum was taken: $err")?
+    expect_status(rig, "status", "automatic", DAY)?
+
+    let (_, set, _) = rig.call(["--json", "set", "--brightness", "10", "--red", "80", "--green", "0", "--blue", "0"])?
+    expect(set.contains("\"override_mode\": \"manual\""), "set did not hold: $set")?
+    let (_, now, _) = rig.call(["--json", "now"])?
+    expect(now == "{\"brightness\":10,\"red\":80,\"green\":0,\"blue\":0}\n", "now said: $now")?
+    expect_status(rig, "pause", "paused", "10 80 0 0")?
+    expect_status(rig, "day", "manual", DAY)?
+    expect_status(rig, "night", "manual", NIGHT)?
+    expect_status(rig, "resume", "automatic", DAY)?
+
+    let log = rig.read("log")?
+    let who = "--nousb --skip-ddc-checks --mfg AOC --model Trial --sn TEST-SERIAL"
+    expect(log.contains("$who setvcp 10 10 16 80 18 0 1A 0\n"), "the write is wrong: $log")?
+    expect(log.contains("$who getvcp 10 16 18 1A --terse\n"), "the read is wrong: $log")?
+}
+
+priv fn busy(rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    ready(rig)?
+    let before = rig.read("log")?.len()
+    put(rig.dir, "busy", "")?
+    expect_status(rig, "night", "manual", NIGHT)?
+    let log = rig.read("log")?
+    let after = log[before..].clone()
+    expect(after.split(" setvcp ").len() == 2, "the write was repeated: $log")?
+    expect(after.split(" getvcp ").len() >= 3, "the read was not repeated: $log")?
+}
+
+priv fn stuck(rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    ready(rig)?
+    put(rig.dir, "stuck", "")?
+    let (code, _, err) = rig.call(["night"])?
+    expect(code != 0 && err.contains("unexpected state"), "night did not say what is wrong: $err")?
+    expect_status(rig, "status", "manual", DAY)?
+    std.sys.Fs.remove("${rig.dir}/stuck")?
+    rig.wait_file("\"actual\":{\"brightness\":5,")?
+}
+
+priv fn outage(rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    rig.wait_file("pretend ddcutil unavailable")?
+    let (code, _, err) = rig.call(["now"])?
+    expect(code != 0 && err.contains("monitor state is stale"), "now did not say that it is stale: $err")?
+    let (failed, _, _) = rig.call(["night"])?
+    expect(failed != 0, "night succeeded without a monitor")?
+    std.sys.Fs.remove("${rig.dir}/broken")?
+    rig.wait_file("\"last_error\":null")?
+    expect_status(rig, "status", "manual", NIGHT)?
+    expect_status(rig, "resume", "automatic", DAY)?
+}
+
+priv fn drift(rig: Rig) needs { std.sys.Clock, std.sys.Fs } fails { Broken, std.sys.IoError } {
+    ready(rig)?
+    put(rig.dir, "shown", NIGHT)?
+    rig.wait_shown(DAY)?
+}
+
+priv fn wake(rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    ready(rig)?
+    expect_status(rig, "night", "manual", NIGHT)?
+    expect_status(rig, "pause", "paused", NIGHT)?
+    put(rig.dir, "shown", DAY)?
+    put(rig.dir, "broken", "")?
+    let (code, _, err) = rig.call(["refresh"])?
+    expect(code == 0, "refresh failed: $err")?
+    rig.wait_file("pretend ddcutil unavailable")?
+    std.sys.Fs.remove("${rig.dir}/broken")?
+    rig.wait_shown(NIGHT)?
+    expect_status(rig, "status", "paused", NIGHT)?
+}
+
+priv fn restart(mut rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    ready(rig)?
+    expect_status(rig, "night", "manual", NIGHT)?
+    end(mut rig, TERM)?
+    put(rig.dir, "shown", "99 50 50 50")?
+    put(rig.dir, "broken", "")?
+    begin(mut rig)?
+    rig.wait_file("pretend ddcutil unavailable")?
+    std.sys.Fs.remove("${rig.dir}/broken")?
+    ready(rig)?
+    expect_status(rig, "status", "automatic", DAY)?
+}
+
+priv fn bad_requests(rig: Rig)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix }
+    fails { Broken, std.sys.IoError, std.Malformed }
+{
+    ready(rig)?
+    let extra = send(rig, "status unexpected\n")?
+    expect(extra.contains("unexpected request arguments"), "extra words: $extra")?
+    let empty = send(rig, "\n")?
+    expect(empty.contains("empty request"), "an empty line: $empty")?
+    let (code, _, err) = rig.call(["daemon"])?
+    expect(code == 1 && err.contains("another Circadian+ daemon is already listening"), "a second daemon: $err")?
+    expect_status(rig, "status", "automatic", DAY)?
+    for file in ["control.sock", "status.json"] {
+        let mode = std.sys.Fs.stat("${rig.dir}/run/$file")?.mode & 0o777
+        expect(mode == 0o600, "$file is open to other users")?
+    }
+}
+
+/// Each `ddcutil` call takes 1.5 s, so one change takes 3 s: more than the old client waited.
+priv fn slow(rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    ready(rig)?
+    put(rig.dir, "slow", "")?
+    expect_status(rig, "night", "manual", NIGHT)?
+}
+
+priv fn signal(mut rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    ready(rig)?
+    let exit = end(mut rig, TERM)?
+    expect(exit is .Code(0), "the daemon did not end by itself")?
+    expect(!std.sys.Fs.exists("${rig.dir}/run/control.sock")?, "the socket is still there")?
+}
+
+priv fn killed(mut rig: Rig) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.Malformed } {
+    ready(rig)?
+    let _ = end(mut rig, KILL)?
+    expect(std.sys.Fs.exists("${rig.dir}/run/control.sock")?, "a killed daemon leaves its socket")?
+    begin(mut rig)?
+    ready(rig)?
+    let _ = end(mut rig, TERM)?
+    put(rig.dir, "run/control.sock", "mine")?
+    let (code, _, err) = rig.call(["daemon"])?
+    expect(code == 1 && err.contains("refusing to replace non-socket"), "another file in the way: $err")?
+    expect(rig.read("run/control.sock")? == "mine", "the other file is gone")?
+}
+
+// ---- The tools of the scenarios ----
+
+priv const TERM: i32 = 15
+priv const KILL: i32 = 9
+
+priv fn expect(good: bool, why: str) fails { Broken } { if !good { fail Broken { why: why.clone() } } }
+
+priv fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$dir/$name", std.bytes.of_str(text))?
+}
+
+priv fn Rig.read(rig: Rig, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("${rig.dir}/$name")?
+}
+
+/// Settings where it is day all day long.
+priv fn settings(ddcutil: str, dir: str, audit: u64) -> str {
+    """
+    mode = "fixed"
+    [schedule]
+    wakeup = "00:00"
+    bedtime = "23:59"
+    [monitor]
+    manufacturer = "AOC"
+    model = "Trial"
+    serial = "TEST-SERIAL"
+    ddcutil_path = "$ddcutil"
+    command_timeout_seconds = 2
+    [transition]
+    morning_duration_minutes = 0
+    evening_duration_minutes = 0
+    [daemon]
+    transition_tick_seconds = 1
+    idle_tick_seconds = 1
+    retry_seconds = 1
+    max_retry_seconds = 1
+    audit_seconds = $audit
+    status_file = "$dir/run/status.json"
+    """
+}
+
+priv fn command(program: str, dir: str, words: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(program)
+    command.env = .Some(["$DIR=$dir"])
+    for word in ["--config", "$dir/config.toml"] { std.sys.arg(mut command, word) }
+    for word in words { std.sys.arg(mut command, word) }
+    command
+}
+
+priv fn start(program: str, dir: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = command(program, dir, ["--quiet", "daemon"])
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, ..std.sys.SpawnOptions.piped() }
+    std.sys.spawn_io(command, options)?
+}
+
+priv fn begin(mut rig: Rig) needs { std.sys.Process } fails { std.sys.IoError } {
+    let old = std.mem.replace(mut rig.daemon, start(rig.program, rig.dir)?)
+    std.sys.IoChild.abort(move old)
+}
+
+/// Sends a signal to the daemon and waits for its end.
+priv fn end(mut rig: Rig, signal: i32) -> std.sys.Exit needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    try { std.sys.Process.kill(rig.daemon.pid().to_u64(), signal)? } catch { std.os.Errno { .. } => fail Broken { why: "no daemon" } }
+    let .Some(exit) = rig.daemon.wait_within(8 * SECOND)? else { fail Broken { why: "the daemon does not end" } }
+    exit
+}
+
+priv fn stop(move rig: Rig) needs { std.sys.Process } {
+    let Rig { daemon, .. } = rig
+    std.sys.IoChild.abort(move daemon)
+}
+
+/// Runs one command to its end: its status, its output and its errors.
+priv fn Rig.call(rig: Rig, words: Vec<str>) -> (i32, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = command(rig.program, rig.dir, words)
+    std.sys.timeout(mut command, 20 * SECOND)
+    let output = std.sys.Process.run_status(command)?
+    (if output.status is .Code(code) { code.to_i32() } else { -1 }, output.stdout, output.stderr)
+}
+
+/// Runs `word` and checks who decides the picture, and what the monitor shows.
+priv fn expect_status(rig: Rig, word: str, hold: str, shown: str) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let (code, out, err) = rig.call([word.clone()])?
+    let v = shown.split(" ")
+    let actual = "actual=brightness=${v[0]} red=${v[1]} green=${v[2]} blue=${v[3]}\n"
+    expect(code == 0 && out.contains("override=$hold\n") && out.contains(actual), "$word said: $out$err")?
+}
+
+/// Waits until the status file says that the monitor answered well.
+priv fn ready(rig: Rig) needs { std.sys.Clock, std.sys.Fs } fails { Broken } { rig.wait_file("\"last_error\":null")? }
+
+priv fn Rig.wait_file(rig: Rig, text: str) needs { std.sys.Clock, std.sys.Fs } fails { Broken } {
+    rig.wait_for("run/status.json", text)?
+}
+
+priv fn Rig.wait_shown(rig: Rig, shown: str) needs { std.sys.Clock, std.sys.Fs } fails { Broken } {
+    rig.wait_for("shown", shown)?
+}
+
+priv fn Rig.wait_for(rig: Rig, name: str, text: str) needs { std.sys.Clock, std.sys.Fs } fails { Broken } {
+    let last = ""
+    for _ in 0..400 {
+        last = (try rig.read(name)).ok() ?? "nothing"
+        if last.contains(text) { return }
+        std.time.sleep(std.time.millis(20))
+    }
+    fail Broken { why: "$name never had $text, but: $last" }
+}
+
+/// Sends a raw line to the control socket and returns the raw answer.
+priv fn send(rig: Rig, line: str) -> str
+    needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError, std.Malformed }
+{
+    let fd = std.sys.Unix.connect("${rig.dir}/run/control.sock")?
+    defer { std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.send(fd, line)?
+    std.sys.Net.shutdown_write(fd)?
+    let got = std.bytes.Bytes.new()
+    while std.sys.Net.recv(fd, mut got)? > 0 {}
+    got.to_str()?
+}

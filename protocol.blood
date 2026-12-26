@@ -1,0 +1,121 @@
+/// One request and one answer over the control socket.
+///
+/// The client sends a line such as `night` or `set 10 80 0 0` and closes its side. The daemon
+/// answers with one JSON object and closes the connection.
+namespace circadian_plus
+
+/// More than any request or answer needs.
+priv const MAX_MESSAGE: u64 = 65536
+
+@derive(Copy, Eq, Show)
+pub enum Request {
+    Status
+    Refresh
+    Pause
+    Resume
+    Day
+    Night
+    Set { picture: Picture }
+}
+
+@derive(std.Json)
+pub struct Reply {
+    pub ok: bool
+    pub status: Option<Status>
+    pub error: Option<str>
+}
+
+pub fn parse_request(line: str) -> Request fails { Problem } {
+    let words = line.split_whitespace()
+    if words.is_empty() { fail Problem { why: "empty request" } }
+    let request: Request = match words[0] {
+        "status" => .Status,
+        "refresh" => .Refresh,
+        "pause" => .Pause,
+        "resume" => .Resume,
+        "day" => .Day,
+        "night" => .Night,
+        "set" => .Set(Picture {
+            brightness: level_at(words, 1, "brightness")?,
+            red: level_at(words, 2, "red")?,
+            green: level_at(words, 3, "green")?,
+            blue: level_at(words, 4, "blue")?,
+        }),
+        other => fail Problem { why: "unknown command \"$other\"" },
+    }
+    let wanted: u64 = if request is .Set(_) { 5 } else { 1 }
+    if words.len() > wanted { fail Problem { why: "unexpected request arguments" } }
+    request
+}
+
+priv fn level_at(words: Vec<str>, i: u64, name: str) -> u16 fails { Problem } {
+    if i >= words.len() { fail Problem { why: "set requires $name" } }
+    level_of(parse_count(words[i], name)?, name)?
+}
+
+pub fn Request.line(request: Request) -> str {
+    match request {
+        .Status => "status",
+        .Refresh => "refresh",
+        .Pause => "pause",
+        .Resume => "resume",
+        .Day => "day",
+        .Night => "night",
+        .Set(p) => "set ${p.brightness} ${p.red} ${p.green} ${p.blue}",
+    }
+}
+
+/// The control socket: `control.sock` beside the status file.
+pub fn socket_path(status_path: str) -> str { std.path.join(folder_of(status_path), "control.sock") }
+
+/// The folder that holds `path`.
+priv fn folder_of(path: str) -> str {
+    match (try path.rsplit_once("/")).ok() {
+        .Some(parts) => if parts.before == "" { "/" } else { parts.before.clone() },
+        .None => ".",
+    }
+}
+
+/// Sends `request` to the daemon at `socket` and waits at most `limit` nanoseconds for its answer.
+pub fn ask(socket: str, request: Request, limit: u64) -> Status
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { Problem }
+{
+    let fd = try { std.sys.Unix.connect(socket)? } catch {
+        std.sys.IoError { kind, .. } => fail Problem {
+            why: "cannot connect to Circadian+ daemon at $socket: ${kind.message()}"
+        },
+    }
+    defer { std.sys.Net.close_quiet(move fd) }
+    let answer = try {
+        std.sys.Net.send(fd, "${request.line()}\n")?
+        std.sys.Net.shutdown_write(fd)?
+        receive(fd, limit)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "no answer from the Circadian+ daemon: ${kind.message()}" },
+    }
+    let reply = try { std.json.decode_bytes<Reply>(answer.view_of())? } catch {
+        std.json.Bad { .. } => fail Problem { why: "invalid daemon response" },
+    }
+    if !reply.ok { fail Problem { why: reply.error ?? "daemon request failed" } }
+    let .Some(status) = reply.status else { fail Problem { why: "daemon returned no status" } }
+    status
+}
+
+/// Everything the other side sends until it closes, within `limit` nanoseconds.
+priv fn receive(fd: std.os.Fd, limit: u64) -> std.bytes.Bytes
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
+{
+    let deadline = std.sys.Clock.now() + limit
+    let got = std.bytes.Bytes.new()
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.io(.TimedOut, "") }
+        let events: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))? == 0 { continue }
+        if std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 { return got }
+        if got.len() > MAX_MESSAGE { fail std.sys.io(.Invalid, "") }
+    }
+}

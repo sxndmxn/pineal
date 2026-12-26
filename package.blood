@@ -1,0 +1,12 @@
+/// `circadian-plus`: brightness and color of a DDC/CI monitor that follow the sun.
+Package {
+    name: "circadian_plus"
+    version: "0.5.0"
+    entry: "circadian_plus.main"
+    toolchain: "0.0.23"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+        Dep { name: "toml", source: .Blood, caps: [] }
+    ]
+}

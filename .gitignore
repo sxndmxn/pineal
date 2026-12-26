@@ -1,5 +1,7 @@
+.blood/
+/circadian-plus
+/trial
 target/
 *.toml
 !circadian-plus.toml
-!Cargo.toml
 .DS_Store
