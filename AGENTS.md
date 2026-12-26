@@ -1,19 +1,21 @@
 # Pineal Contributor Instructions
 
-Pineal is written in Blood 0.0.23. It decides the brightness and the red,
-green and blue gain of a monitor from the time, the settings and what a person
-asks for. `ddcutil` sends the values over DDC/CI. The user service manager
-starts and stops the daemon. The README has a table of the files.
+Pineal is written in Blood 0.0.23. It decides the brightness and the color of
+all screens from the time, the settings and what a person asks for. It speaks
+Wayland to Hyprland, which puts a color matrix into the graphics card. The user
+service manager starts and stops the daemon. The README has a table of the files.
 
 ## Behavior to keep
 
-- Write only VCP `10`, `16`, `18` and `1A`, all four in one `ddcutil setvcp`,
-  and read them back.
+- Never change a setting of a monitor. It would stay there for other computers.
+- A 0 for red, green or blue is 0 in the matrix. White gets its color with no
+  rounding error.
+- Set all screens in one commit, and count it as done only after a `sync`.
 - The day and night pictures are exactly the configured ones.
 - Derive the automatic state from the clock each time. Do not save progress.
 - `set`, `day`, `night` and `pause` last until `resume` or the end of the daemon.
-- A failed write stays visible in the status and is tried again soon.
-- `status` and `refresh` requests do not wait for a monitor write of their own.
+- A lost Hyprland stays visible in the status and is tried again soon.
+- `status` and `refresh` requests do not wait for Hyprland.
 - A missing, malformed or unknown setting is an error, never a silent default.
 - Refuse transitions that overlap, and days without a sunrise or a sunset.
 - Write the status file in one move. The status file and the socket are `0600`.
@@ -24,14 +26,14 @@ starts and stops the daemon. The README has a table of the files.
 
 ## Checks
 
-Run `just check` before you hand off a change. It needs no monitor: `trial.blood`
-plays `ddcutil`. The schedule takes the time as a value, and `Panel` is the seam
-to the monitor, so tests need neither a clock nor a screen.
+Run `just check` before you hand off a change. It needs no screen: `trial.blood`
+plays Hyprland. The schedule takes the time as a value, and `Keeper` decides
+without Hyprland, so tests need neither a clock nor a screen.
 
 ## Limits
 
 - Do not place real monitor serials or locations in source, tests, logs or documentation.
 - Preserve unrelated and pre-existing working-tree changes.
 - Never create a tag or a GitHub release without explicit user authorization.
-- Do not run a real `ddcutil setvcp`, change monitor settings or restart the
+- Do not change the colors of real screens, monitor settings or restart the
   graphical session without explicit approval.

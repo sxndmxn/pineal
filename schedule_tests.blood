@@ -24,7 +24,8 @@ test "schedule: a day with fixed times" {
 
     let morning = plan_of(config, 7 * HOUR + HOUR / 2)?
     assert morning.phase == .TransitioningToDay && morning.progress == 0.5
-    assert morning.desired == Picture { brightness: 28, red: 50, green: 25, blue: 25 }
+    assert morning.desired == blend(config.night.tone(), config.day.tone(), 0.5).picture()
+    assert morning.tone.gray == 0.5 && morning.tone.red == 1.0
     assert morning.target == config.day
 
     assert plan_of(config, 12 * HOUR)?.phase == .Day

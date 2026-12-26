@@ -1,0 +1,68 @@
+namespace pineal
+
+/// An event as Hyprland sends it, where `words` are its arguments.
+priv fn global_event(name: u32, interface: str, version: u32) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(name)
+    put_text(mut body, interface)
+    body.push_u32_le(version)
+    let out = std.bytes.Bytes.new()
+    put_head(mut out, REGISTRY, 0, body.len())
+    out.push_bytes(body.view_of())
+    out
+}
+
+test "wayland: finds the manager and the screens, in pieces of any size" {
+    let all = global_event(7, "wl_compositor", 6)
+    all.push_bytes(global_event(9, MANAGER, 2).view_of())
+    all.push_bytes(global_event(12, "wl_output", 4).view_of())
+    let name = std.bytes.Bytes.new()
+    put_text(mut name, "DP-1")
+    put_head(mut all, 5, 4, name.len())
+    all.push_bytes(name.view_of())
+    put_message(mut all, DISPLAY, 1, [SYNC])
+    let bytes = all.view_of()
+    for size in [1u64, 3, 8, 1000] {
+        let desk = Desk {}
+        let got = std.bytes.Bytes.new()
+        let replies = std.bytes.Bytes.new()
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min(at + size, bytes.len())
+            got.push_bytes(bytes[at..end])
+            take_messages(mut desk, mut got, mut replies)?
+            at = end
+        }
+        assert got.len() == 0 && desk.manager == 4 && desk.names() == ["DP-1"] && desk.synced && desk.changed && !desk.blocked
+        let want = std.bytes.Bytes.new()
+        put_bind(mut want, 9, MANAGER, 2, 4)
+        put_bind(mut want, 12, "wl_output", 4, 5)
+        assert replies.view_of() == want.view_of()
+    }
+}
+
+test "wayland: a screen that goes is let go" {
+    let desk = Desk {}
+    let replies = std.bytes.Bytes.new()
+    take_messages(mut desk, mut global_event(12, "wl_output", 4), mut replies)?
+    desk.changed = false
+    replies.clear()
+    let gone = std.bytes.Bytes.new()
+    put_message(mut gone, REGISTRY, 1, [12])
+    take_messages(mut desk, mut gone, mut replies)?
+    assert desk.names().is_empty() && desk.changed && replies.len() == 8
+}
+
+test "wayland: broken messages are errors, not crashes" {
+    let short = std.bytes.Bytes.new()
+    put_message(mut short, REGISTRY, 0, [1])
+    let long_text = std.bytes.Bytes.new()
+    put_message(mut long_text, REGISTRY, 0, [1, 4000, 0])
+    let no_size = std.bytes.Bytes.new()
+    no_size.push_u32_le(1)
+    no_size.push_u32_le(4 << 16)
+    let broken = [short, long_text, no_size]
+    for bytes in mut broken {
+        assert (try take_messages(mut Desk {}, mut bytes, mut std.bytes.Bytes.new())).is_err()
+    }
+}

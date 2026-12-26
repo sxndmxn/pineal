@@ -1,4 +1,4 @@
-/// The program that stays: it follows the schedule, checks the monitor, and answers requests.
+/// The program that stays: it follows the schedule, holds the colors, and answers requests.
 ///
 /// It sleeps until the next change, a request or a signal, so it does no work in between.
 namespace pineal
@@ -8,6 +8,7 @@ priv const FILE_TYPE: u16 = 0o170000
 priv const SOCKET: u16 = 0o140000
 priv const LISTENER: u64 = 1
 priv const SIGNAL: u64 = 2
+priv const HYPRLAND: u64 = 3
 priv const SECOND_NS: u64 = 1_000_000_000
 /// How long a client may take to send its line.
 priv const REQUEST_LIMIT: u64 = 2 * SECOND_NS
@@ -16,38 +17,41 @@ priv const REQUEST_LIMIT: u64 = 2 * SECOND_NS
 @derive(Copy, Eq)
 pub enum Loudness { Quiet, Normal, Verbose }
 
-priv struct Daemon.State {
+priv linear struct Daemon.State {
     keeper: Keeper
     status_path: str
     loudness: Loudness
     zone: time.TimeZone
     next_step: u64
-    next_audit: u64
+    /// The connection that holds the colors, unless Hyprland is away.
+    link: Option<Link>
     failures: u64 = 0
     /// The last error in the journal, so that each one is written once.
     reported: Option<str> = Option.None
 }
 
 /// Runs until SIGTERM, SIGINT or SIGHUP. Only a second daemon, a bad path or an impossible
-/// schedule ends it early; a monitor that does not answer is tried again.
+/// schedule ends it early; a Hyprland that does not answer is tried again.
 pub fn run_daemon(config: Config, loudness: Loudness)
-    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
     fails { Problem }
 {
     let status_path = expand_path(config.daemon.status_file)?
     let socket = socket_path(status_path)
     let now = std.sys.Clock.now()
+    let zone = local_zone()?
+    let listener = claim_socket(socket)?
+    defer { std.sys.Net.close_quiet(move listener) }
+    defer { std.sys.Fs.remove(socket) ?? () }
     let state = Daemon.State {
         keeper: Keeper { config: config.clone() },
         status_path,
         loudness,
-        zone: local_zone()?,
+        zone,
         next_step: now,
-        next_audit: now + config.daemon.audit_seconds * SECOND_NS,
+        link: .None,
     }
-    let listener = claim_socket(socket)?
-    defer { std.sys.Net.close_quiet(move listener) }
-    defer { std.sys.Fs.remove(socket) ?? () }
+    defer { let_go(move state) }
     try { serve(mut state, listener)? } catch {
         std.sys.IoError { kind, .. } => fail Problem { why: "control socket failed: ${kind.message()}" },
         Problem { why } => fail Problem { why },
@@ -55,49 +59,113 @@ pub fn run_daemon(config: Config, loudness: Loudness)
 }
 
 priv fn serve(mut state: Daemon.State, listener: std.os.Fd)
-    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
     fails { Problem, std.sys.IoError }
 {
     std.sys.Net.set_nonblocking(listener, true)?
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { std.sys.Signals.close(move signals) ?? () }
-    let poll = std.sys.Poll.open()?
-    defer { std.sys.Poll.close(mut poll) ?? () }
-    let readable = std.sys.Interest.of(.Readable)
-    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
-    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL }, readable)?
-    }
 
     loop {
         step(mut state)?
-        let wake = std.num.min(state.next_step, state.next_audit)
+        // Hyprland comes and goes, so its descriptor is not always there to wait for.
+        let poll = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut poll) ?? () }
+        let readable = std.sys.Interest.of(.Readable)
+        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
+        if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+            std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL }, readable)?
+        }
+        if state.link is .Some(link) {
+            std.sys.Poll.register_fd(mut poll, link.fd.borrow(), std.sys.Token { raw: HYPRLAND }, readable)?
+        }
         let now = std.sys.Clock.now()
         let events: Vec<std.sys.PollEvent> = []
-        std.sys.Poll.wait(mut poll, mut events, .Some(if wake > now { wake - now } else { 0 }))?
+        std.sys.Poll.wait(mut poll, mut events, .Some(if state.next_step > now { state.next_step - now } else { 0 }))?
         if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
+        if events.any({ event => event.token.raw == HYPRLAND }) { hear(mut state) }
         answer_all(mut state, listener)?
     }
 }
 
-/// Follows the schedule, or checks the monitor, when it is time to.
-priv fn step(mut state: Daemon.State)
-    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem }
-{
-    let now = std.sys.Clock.now()
-    let is_audit = now >= state.next_audit
-    if !is_audit && now < state.next_step { return }
-    let here = state.look()
-    let plan = if is_audit {
-        state.next_audit = now + state.keeper.config.daemon.audit_seconds * SECOND_NS
-        state.keeper.audit(here)?
-    } else {
-        state.keeper.follow(here)?
+/// Reads what Hyprland says. A new screen gets its picture at once.
+priv fn hear(mut state: Daemon.State) needs { std.sys.Clock, std.sys.Net } {
+    let .Some(link) = std.mem.replace(mut state.link, .None) else { return }
+    match (try link.listen()) {
+        .Ok(_) => {
+            let changed = link.desk.changed
+            state.hold(.Some(link))
+            if !changed { return }
+            state.keeper.forget()
+        },
+        .Err(Problem { why }) => {
+            close_link(move link)
+            state.keeper.lost(why)
+        },
     }
+    state.next_step = std.sys.Clock.now()
+}
+
+/// Follows the schedule when it is time to.
+priv fn step(mut state: Daemon.State)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { Problem }
+{
+    if std.sys.Clock.now() < state.next_step { return }
+    let here = state.look()
+    let plan = state.keeper.plan(here)?
+    update(mut state, plan, here)
     state.failures = if state.keeper.error is .Some(_) { state.failures + 1 } else { 0 }
     state.report()
     publish(state.status_path, status_of(state.keeper, plan, here))?
     state.next_step = std.sys.Clock.now() + state.wait_after(plan)
+}
+
+/// Gives the screens the picture of `plan`, unless they have it.
+priv fn update(mut state: Daemon.State, plan: Plan, here: Here)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+{
+    if !state.keeper.wants(plan) { return }
+    let link = match move std.mem.replace(mut state.link, .None) {
+        .Some(link) => link,
+        .None => match move (try open_link()) {
+            .Ok(link) => link,
+            .Err(Problem { why }) => {
+                state.keeper.lost(why)
+                return
+            },
+        },
+    }
+    let result: Result<(), Problem> = try {
+        link.show(plan.tone.matrix())?
+        // A screen that came in the middle did not get it.
+        if link.desk.changed { link.show(plan.tone.matrix())? }
+    }
+    match result {
+        .Ok(_) => {
+            state.keeper.took(plan, link.desk.names(), here.now)
+            state.hold(.Some(link))
+        },
+        .Err(Problem { why }) => {
+            close_link(move link)
+            state.keeper.lost(why)
+        },
+    }
+}
+
+/// Puts `link` in the place of the old connection, which ends.
+priv fn Daemon.State.hold(mut state: Daemon.State, move link: Option<Link>) needs { std.sys.Net } {
+    match move std.mem.replace(mut state.link, link) {
+        .Some(old) => close_link(move old),
+        .None => {},
+    }
+}
+
+priv fn let_go(move state: Daemon.State) needs { std.sys.Net } {
+    let Daemon.State { link, .. } = state
+    match move link {
+        .Some(link) => close_link(move link),
+        .None => {},
+    }
 }
 
 /// The time now. The zone is read again each time, so a trip or a new `$$TZ` file counts at once.
@@ -129,19 +197,19 @@ pub fn retry_seconds(daemon: Daemon, failures: u64) -> u64 {
     wait
 }
 
-/// Writes a new error to the journal, and that the monitor answers again.
+/// Writes a new error to the journal, and that the colors are right again.
 priv fn Daemon.State.report(mut state: Daemon.State) needs { std.sys.Stdio } {
     if state.keeper.error == state.reported { return }
     match state.keeper.error {
-        .Some(why) => if state.loudness != .Quiet { std.sys.Stdio.eprintln("pineal: monitor update failed: $why") },
-        .None => if state.loudness == .Verbose { std.sys.Stdio.eprintln("pineal: the monitor answers again") },
+        .Some(why) => if state.loudness != .Quiet { std.sys.Stdio.eprintln("pineal: cannot set the colors: $why") },
+        .None => if state.loudness == .Verbose { std.sys.Stdio.eprintln("pineal: the colors are right again") },
     }
     state.reported = state.keeper.error.clone()
 }
 
 /// Answers every client that waits.
 priv fn answer_all(mut state: Daemon.State, listener: std.os.Fd)
-    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
     fails { std.sys.IoError }
 {
     loop {
@@ -155,22 +223,22 @@ priv fn answer_all(mut state: Daemon.State, listener: std.os.Fd)
 }
 
 priv fn answer(mut state: Daemon.State, client: std.os.Fd)
-    needs { Panel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
 {
     let reply = try {
         let line = receive(client, REQUEST_LIMIT)?.to_str()?
         let request = parse_request(line)?
         let here = state.look()
         let plan = state.keeper.handle(request, here)?
+        if !(request is .Status | .Refresh) { update(mut state, plan, here) }
         let status = status_of(state.keeper, plan, here)
         publish(state.status_path, status)?
         let now = std.sys.Clock.now()
         if request is .Refresh {
-            state.next_audit = now
             state.failures = 0
-        }
-        state.next_step = std.num.min(state.next_step, now + state.wait_after(plan))
-        // A request that only asks succeeds also while the monitor does not answer.
+            state.next_step = now
+        } else { state.next_step = std.num.min(state.next_step, now + state.wait_after(plan)) }
+        // A request that only asks succeeds also while Hyprland does not answer.
         let failed = !(request is .Status | .Refresh) && status.last_error.is_some()
         Reply { ok: !failed, error: if failed { status.last_error.clone() } else { .None }, status: .Some(status) }
     } catch {
@@ -178,7 +246,7 @@ priv fn answer(mut state: Daemon.State, client: std.os.Fd)
         std.sys.IoError { kind, .. } => Reply { ok: false, status: .None, error: .Some("cannot read request: ${kind.message()}") },
         std.Malformed { .. } => Reply { ok: false, status: .None, error: .Some("cannot read request: it is not UTF-8 text") },
     }
-    // The client may be gone already; the monitor did what it asked for all the same.
+    // The client may be gone already; the daemon did what it asked for all the same.
     let _ = (try std.sys.Net.send(client, std.json.encode(reply))).ok()
 }
 

@@ -1,7 +1,7 @@
-/// `pineal`: brightness and color of a DDC/CI monitor that follow the sun.
+/// `pineal`: brightness and color of the screens that follow the sun, through Hyprland.
 Package {
     name: "pineal"
-    version: "0.6.0"
+    version: "0.7.0"
     entry: "pineal.main"
     toolchain: "0.0.23"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]

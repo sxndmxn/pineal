@@ -7,22 +7,6 @@ pub struct Problem {
     pub why: str
 }
 
-/// What the monitor shows: the values of the DDC/CI controls 10, 16, 18 and 1A.
-@derive(Copy, Eq, std.Json)
-@std.Json(deny_unknown_fields: true)
-pub struct Picture {
-    pub brightness: u16 = 50
-    pub red: u16 = 50
-    pub green: u16 = 50
-    pub blue: u16 = 50
-}
-
-impl Show for Picture {
-    fn show(p: Self, mut s: str) {
-        s.push("brightness=${p.brightness} red=${p.red} green=${p.green} blue=${p.blue}")
-    }
-}
-
 /// Where a day starts and ends: the sun, or the two clock times.
 @derive(Copy, Eq, std.Json)
 @std.Json(rename_all: "snake_case")
@@ -40,16 +24,6 @@ pub struct Schedule {
 }
 
 @derive(std.Json)
-pub struct Monitor {
-    pub manufacturer: str = ""
-    pub model: str = ""
-    pub serial: str = ""
-    pub ddcutil_path: str = "/usr/bin/ddcutil"
-    pub command_timeout_seconds: u64 = 15
-    pub maximum: Picture = Picture { brightness: 100, red: 100, green: 100, blue: 100 }
-}
-
-@derive(std.Json)
 pub struct Transition {
     pub morning_duration_minutes: u64 = 60
     pub evening_duration_minutes: u64 = 180
@@ -60,11 +34,10 @@ pub struct Transition {
 
 @derive(std.Json)
 pub struct Daemon {
-    pub transition_tick_seconds: u64 = 300
+    pub transition_tick_seconds: u64 = 5
     pub idle_tick_seconds: u64 = 30
     pub retry_seconds: u64 = 5
     pub max_retry_seconds: u64 = 60
-    pub audit_seconds: u64 = 900
     pub status_file: str = "$$XDG_RUNTIME_DIR/pineal/status.json"
 }
 
@@ -74,9 +47,8 @@ pub struct Config {
     pub mode: Mode = Mode.Auto
     pub location: Option<Place> = Option.None
     pub schedule: Schedule = Schedule {}
-    pub monitor: Monitor = Monitor {}
     pub day: Picture = Picture {}
-    pub night: Picture = Picture { brightness: 5, red: 50, green: 0, blue: 0 }
+    pub night: Picture = Picture { brightness: 10, red: 100, green: 0, blue: 0, gray: 100 }
     pub transition: Transition = Transition {}
     pub daemon: Daemon = Daemon {}
 }
@@ -133,30 +105,14 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
                     _ => fail unknown(name),
                 }
             },
-            "monitor" => read_monitor(value, mut config.monitor)?,
-            "day" => config.day = picture_of(value, "day")?,
-            "night" => config.night = picture_of(value, "night")?,
+            "day" => config.day = picture_of(value, "day", config.day)?,
+            "night" => config.night = picture_of(value, "night", config.night)?,
             "transition" => read_transition(value, mut config.transition)?,
             "daemon" => read_daemon(value, mut config.daemon)?,
             _ => fail unknown(entry.key),
         }
     }
     config
-}
-
-priv fn read_monitor(value: toml.Value, mut monitor: Monitor) fails { Problem } {
-    for e in entries_of(value, "monitor")? {
-        let name = "monitor.${e.key}"
-        match e.key {
-            "manufacturer" => monitor.manufacturer = text_of(e.value, name)?,
-            "model" => monitor.model = text_of(e.value, name)?,
-            "serial" => monitor.serial = text_of(e.value, name)?,
-            "ddcutil_path" => monitor.ddcutil_path = text_of(e.value, name)?,
-            "command_timeout_seconds" => monitor.command_timeout_seconds = count_of(e.value, name)?,
-            "maximum" => monitor.maximum = picture_of(e.value, name)?,
-            _ => fail unknown(name),
-        }
-    }
 }
 
 priv fn read_transition(value: toml.Value, mut transition: Transition) fails { Problem } {
@@ -181,7 +137,6 @@ priv fn read_daemon(value: toml.Value, mut daemon: Daemon) fails { Problem } {
             "idle_tick_seconds" => daemon.idle_tick_seconds = count_of(e.value, name)?,
             "retry_seconds" => daemon.retry_seconds = count_of(e.value, name)?,
             "max_retry_seconds" => daemon.max_retry_seconds = count_of(e.value, name)?,
-            "audit_seconds" => daemon.audit_seconds = count_of(e.value, name)?,
             "status_file" => daemon.status_file = text_of(e.value, name)?,
             _ => fail unknown(name),
         }
@@ -204,9 +159,9 @@ priv fn place_of(value: toml.Value) -> Place fails { Problem } {
     Place { latitude: north, longitude: east }
 }
 
-/// A `[day]`, `[night]` or `[monitor.maximum]` table. A value it leaves out is 50.
-priv fn picture_of(value: toml.Value, table: str) -> Picture fails { Problem } {
-    let picture = Picture {}
+/// A `[day]` or `[night]` table. A value it leaves out is the one in `usual`.
+priv fn picture_of(value: toml.Value, table: str, usual: Picture) -> Picture fails { Problem } {
+    let picture = usual
     for e in entries_of(value, table)? {
         let name = "$table.${e.key}"
         match e.key {
@@ -214,6 +169,7 @@ priv fn picture_of(value: toml.Value, table: str) -> Picture fails { Problem } {
             "red" => picture.red = level_of(count_of(e.value, name)?, name)?,
             "green" => picture.green = level_of(count_of(e.value, name)?, name)?,
             "blue" => picture.blue = level_of(count_of(e.value, name)?, name)?,
+            "gray" => picture.gray = level_of(count_of(e.value, name)?, name)?,
             _ => fail unknown(name),
         }
     }
@@ -248,8 +204,9 @@ priv fn number_of(value: toml.Value, name: str) -> f64 fails { Problem } {
     }
 }
 
+/// `n` as a percentage.
 priv fn level_of(n: u64, name: str) -> u16 fails { Problem } {
-    if n > 65535 { fail Problem { why: "$name must be between 0 and 65535" } }
+    within(name, n, 0, 100)?
     n.to_u16()
 }
 
@@ -286,11 +243,6 @@ pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
         }
     }
 
-    env_text("MONITOR_MFG", mut config.monitor.manufacturer)
-    env_text("MONITOR_MODEL", mut config.monitor.model)
-    env_text("MONITOR_SERIAL", mut config.monitor.serial)
-    env_text("DDCUTIL_PATH", mut config.monitor.ddcutil_path)
-    env_count("DDCUTIL_TIMEOUT", mut config.monitor.command_timeout_seconds)?
     env_picture("DAY", mut config.day)?
     env_picture("NIGHT", mut config.night)?
     env_count("MORNING_DURATION", mut config.transition.morning_duration_minutes)?
@@ -308,7 +260,6 @@ pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
     env_count("IDLE_TICK", mut config.daemon.idle_tick_seconds)?
     env_count("RETRY_SECONDS", mut config.daemon.retry_seconds)?
     env_count("MAX_RETRY_SECONDS", mut config.daemon.max_retry_seconds)?
-    env_count("AUDIT_SECONDS", mut config.daemon.audit_seconds)?
     env_text("STATUS_FILE", mut config.daemon.status_file)
 }
 
@@ -335,6 +286,7 @@ priv fn env_picture(profile: str, mut picture: Picture) needs { std.sys.Env } fa
     env_level("${profile}_RED", mut picture.red)?
     env_level("${profile}_GREEN", mut picture.green)?
     env_level("${profile}_BLUE", mut picture.blue)?
+    env_level("${profile}_GRAY", mut picture.gray)?
 }
 
 priv fn env_level(name: str, mut into: u16) needs { std.sys.Env } fails { Problem } {
@@ -373,19 +325,11 @@ pub fn check_config(config: Config) fails { Problem } {
     try { let _ = easing_of(config.transition.easing)? } catch {
         Problem { why } => fail Problem { why: "invalid transition.easing: $why" },
     }
-    check_picture("day", config.day, config.monitor.maximum)?
-    check_picture("night", config.night, config.monitor.maximum)?
-
-    filled("monitor.manufacturer", config.monitor.manufacturer)?
-    filled("monitor.model", config.monitor.model)?
-    filled("monitor.ddcutil_path", config.monitor.ddcutil_path)?
-    within("monitor.command_timeout_seconds", config.monitor.command_timeout_seconds, 1, 60)?
 
     within("daemon.transition_tick_seconds", config.daemon.transition_tick_seconds, 1, 3600)?
     within("daemon.idle_tick_seconds", config.daemon.idle_tick_seconds, 1, 3600)?
     within("daemon.retry_seconds", config.daemon.retry_seconds, 1, 3600)?
     within("daemon.max_retry_seconds", config.daemon.max_retry_seconds, 1, 3600)?
-    within("daemon.audit_seconds", config.daemon.audit_seconds, 1, 86400)?
     if config.daemon.max_retry_seconds < config.daemon.retry_seconds {
         fail Problem { why: "daemon.max_retry_seconds must be at least daemon.retry_seconds" }
     }
@@ -398,14 +342,6 @@ priv fn within(name: str, n: u64, low: u64, high: u64) fails { Problem } {
 
 priv fn filled(name: str, text: str) fails { Problem } {
     if text.trim() == "" { fail Problem { why: "$name must not be empty" } }
-}
-
-/// Fails when `picture`, called `name`, has a value above the one in `maximum`.
-pub fn check_picture(name: str, picture: Picture, maximum: Picture) fails { Problem } {
-    within("$name.brightness", picture.brightness.to_u64(), 0, maximum.brightness.to_u64())?
-    within("$name.red", picture.red.to_u64(), 0, maximum.red.to_u64())?
-    within("$name.green", picture.green.to_u64(), 0, maximum.green.to_u64())?
-    within("$name.blue", picture.blue.to_u64(), 0, maximum.blue.to_u64())?
 }
 
 /// A clock time such as `07:00`, in seconds from midnight.
@@ -452,7 +388,6 @@ pub fn Config.to_toml(config: Config) -> str {
         .Some(at) => "\n[location]\nlatitude = ${float(at.latitude)}\nlongitude = ${float(at.longitude)}\n",
         .None => "",
     }
-    let monitor = config.monitor
     let transition = config.transition
     let daemon = config.daemon
     """
@@ -461,16 +396,6 @@ pub fn Config.to_toml(config: Config) -> str {
     [schedule]
     wakeup = ${quote(config.schedule.wakeup)}
     bedtime = ${quote(config.schedule.bedtime)}
-
-    [monitor]
-    manufacturer = ${quote(monitor.manufacturer)}
-    model = ${quote(monitor.model)}
-    serial = ${quote(monitor.serial)}
-    ddcutil_path = ${quote(monitor.ddcutil_path)}
-    command_timeout_seconds = ${monitor.command_timeout_seconds}
-
-    [monitor.maximum]
-    ${table(monitor.maximum)}
 
     [day]
     ${table(config.day)}
@@ -490,14 +415,13 @@ pub fn Config.to_toml(config: Config) -> str {
     idle_tick_seconds = ${daemon.idle_tick_seconds}
     retry_seconds = ${daemon.retry_seconds}
     max_retry_seconds = ${daemon.max_retry_seconds}
-    audit_seconds = ${daemon.audit_seconds}
     status_file = ${quote(daemon.status_file)}
 
     """
 }
 
 priv fn table(p: Picture) -> str {
-    "brightness = ${p.brightness}\nred = ${p.red}\ngreen = ${p.green}\nblue = ${p.blue}"
+    "brightness = ${p.brightness}\nred = ${p.red}\ngreen = ${p.green}\nblue = ${p.blue}\ngray = ${p.gray}"
 }
 
 priv fn quote(text: str) -> str { toml.format_toml_string(text) }

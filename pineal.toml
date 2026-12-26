@@ -1,4 +1,4 @@
-# Pineal example configuration for one DDC/CI monitor.
+# Pineal example settings.
 mode = "auto"
 
 [location]
@@ -10,25 +10,21 @@ longitude = -122.42
 wakeup = "07:00"
 bedtime = "22:00"
 
-[monitor]
-manufacturer = "ACR"
-model = "Example Monitor"
-# Optional. Add a serial only when manufacturer and model are not unique.
-serial = ""
-ddcutil_path = "/usr/bin/ddcutil"
-command_timeout_seconds = 20
-
+# Percent of light. 100 for the four colors and gray 0 leaves the screens as they are.
 [day]
-brightness = 50
-red = 50
-green = 50
-blue = 50
+brightness = 100
+red = 100
+green = 100
+blue = 100
+gray = 0
 
+# Gray 100 shows every color as a shade of red here, so nothing disappears.
 [night]
-brightness = 5
-red = 50
-green = 30
-blue = 15
+brightness = 10
+red = 100
+green = 0
+blue = 0
+gray = 100
 
 [transition]
 morning_duration_minutes = 120
@@ -41,9 +37,8 @@ evening_anchor = "end"
 easing = "smooth"
 
 [daemon]
-transition_tick_seconds = 300
+transition_tick_seconds = 5
 idle_tick_seconds = 30
 retry_seconds = 5
 max_retry_seconds = 60
-audit_seconds = 900
 status_file = "$XDG_RUNTIME_DIR/pineal/status.json"

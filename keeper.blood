@@ -1,4 +1,4 @@
-/// Keeps the monitor on the schedule, or on the picture that a person asked for.
+/// Decides what the screens show: the schedule, or the picture that a person asked for.
 namespace pineal
 
 /// Who decides the picture: the schedule, a pause, or a person.
@@ -9,54 +9,62 @@ pub enum Hold { Automatic, Paused, Manual }
 pub struct Keeper {
     pub config: Config
     pub hold: Hold = Hold.Automatic
-    /// The picture to hold until `resume`.
-    pub held: Option<Picture> = Option.None
-    /// The last picture that the monitor said it shows.
-    pub actual: Option<Picture> = Option.None
-    pub verified_at: Option<i64> = Option.None
+    /// What to hold until `resume`.
+    pub held: Option<Tone> = Option.None
+    /// What the screens have, unless that is not known.
+    pub shown: Option<Tone> = Option.None
+    pub shown_at: Option<i64> = Option.None
+    pub screens: Vec<str> = []
     pub error: Option<str> = Option.None
+}
+
+/// The picture that the screens have.
+pub fn Keeper.actual(keeper: Keeper) -> Option<Picture> {
+    match keeper.shown { .Some(tone) => .Some(tone.picture()), .None => .None }
 }
 
 /// The plan with a held picture in place of the scheduled one.
 pub fn Keeper.plan(keeper: Keeper, here: Here) -> Plan fails { Problem } {
     let plan = plan_at(keeper.config, here)?
-    if keeper.held is .Some(picture) {
-        plan.desired = picture
-        plan.target = picture
+    if keeper.held is .Some(tone) {
+        plan.tone = tone
+        plan.desired = tone.picture()
+        plan.target = plan.desired
     }
     plan
 }
 
-/// Sets the monitor when it does not show the wanted picture, or when the last try failed.
-pub fn Keeper.follow(mut keeper: Keeper, here: Here) -> Plan needs { Panel } fails { Problem } {
-    let plan = keeper.plan(here)?
-    if keeper.actual != .Some(plan.desired) || keeper.error.is_some() { show(mut keeper, plan.desired, here.now) }
-    plan
+/// Whether the screens need `plan`: a difference too small for the matrix is none.
+pub fn Keeper.wants(keeper: Keeper, plan: Plan) -> bool {
+    match keeper.shown { .Some(tone) => tone.matrix() != plan.tone.matrix(), .None => true }
 }
 
-/// Reads the monitor, and sets it when something else changed it.
-pub fn Keeper.audit(mut keeper: Keeper, here: Here) -> Plan needs { Panel } fails { Problem } {
-    let plan = keeper.plan(here)?
-    try {
-        let actual = Panel.read()?
-        keeper.actual = .Some(actual)
-        keeper.verified_at = .Some(here.now)
-        keeper.error = .None
-        if actual != plan.desired { show(mut keeper, plan.desired, here.now) }
-    } catch {
-        Problem { why } => keeper.error = .Some(why),
-    }
-    plan
+/// Notes that the screens `names` show `plan`.
+pub fn Keeper.took(mut keeper: Keeper, plan: Plan, names: Vec<str>, now: i64) {
+    keeper.shown = .Some(plan.tone)
+    keeper.shown_at = .Some(now)
+    keeper.screens = names.clone()
+    keeper.error = .None
 }
 
-/// Does what `request` asks. `Status` and `Refresh` never touch the monitor here.
-pub fn Keeper.handle(mut keeper: Keeper, request: Request, here: Here) -> Plan needs { Panel } fails { Problem } {
+/// Notes that the screens may show anything, so that they get the picture again.
+pub fn Keeper.forget(mut keeper: Keeper) { keeper.shown = .None }
+
+/// Notes that Hyprland is away. It has reset the colors then.
+pub fn Keeper.lost(mut keeper: Keeper, why: str) {
+    keeper.forget()
+    keeper.screens = []
+    keeper.error = .Some(why.clone())
+}
+
+/// Changes who decides, as `request` asks, and returns the plan after it.
+pub fn Keeper.handle(mut keeper: Keeper, request: Request, here: Here) -> Plan fails { Problem } {
     match request {
-        .Status | .Refresh => return keeper.plan(here)?,
+        .Status => {},
+        .Refresh => keeper.forget(),
         .Pause => {
-            let plan = keeper.follow(here)?
+            keeper.held = .Some(keeper.plan(here)?.tone)
             keeper.hold = .Paused
-            keeper.held = .Some(keeper.actual ?? plan.desired)
         },
         .Resume => {
             keeper.hold = .Automatic
@@ -64,28 +72,12 @@ pub fn Keeper.handle(mut keeper: Keeper, request: Request, here: Here) -> Plan n
         },
         .Day => keeper.keep(keeper.config.day),
         .Night => keeper.keep(keeper.config.night),
-        .Set(picture) => {
-            check_picture("state", picture, keeper.config.monitor.maximum)?
-            keeper.keep(picture)
-        },
+        .Set(picture) => keeper.keep(picture),
     }
-    keeper.follow(here)?
+    keeper.plan(here)?
 }
 
 priv fn Keeper.keep(mut keeper: Keeper, picture: Picture) {
     keeper.hold = .Manual
-    keeper.held = .Some(picture)
-}
-
-priv fn show(mut keeper: Keeper, wanted: Picture, now: i64) needs { Panel } {
-    try {
-        let actual = Panel.apply(wanted)?
-        keeper.actual = .Some(actual)
-        keeper.verified_at = .Some(now)
-        keeper.error = if actual == wanted { .None } else {
-            .Some("monitor verified an unexpected state: wanted $wanted; got $actual")
-        }
-    } catch {
-        Problem { why } => keeper.error = .Some(why),
-    }
+    keeper.held = .Some(picture.tone())
 }

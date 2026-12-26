@@ -1,0 +1,109 @@
+/// Pictures, and the color matrix that makes a screen show one.
+///
+/// A picture is in percent of light. A screen makes light from its signal with a curve, close to
+/// the power 2.2, and the matrix works on the signal. So 50 % of the light is 73 % of the signal.
+namespace pineal
+
+priv const GAMMA: f64 = 2.2
+/// The matrix value for "as it was". Wayland sends a number as 256 times its value.
+pub const ONE: i32 = 256
+/// How bright red, green and blue look, for a signal: the weights of Rec. 601.
+priv const WEIGHTS: [f64; 3] = [0.299, 0.587, 0.114]
+
+/// What the screens show, in percent. All 100 with `gray` 0 changes nothing.
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Picture {
+    pub brightness: u16 = 100
+    pub red: u16 = 100
+    pub green: u16 = 100
+    pub blue: u16 = 100
+    /// At 100, every color turns into a shade of the one color above, so nothing disappears.
+    pub gray: u16 = 0
+}
+
+impl Show for Picture {
+    fn show(p: Self, mut s: str) {
+        s.push("brightness=${p.brightness} red=${p.red} green=${p.green} blue=${p.blue} gray=${p.gray}")
+    }
+}
+
+/// A picture as parts of the signal, from 0 to 1, without rounding.
+@derive(Copy, Eq, Show)
+pub struct Tone {
+    pub brightness: f64
+    pub red: f64
+    pub green: f64
+    pub blue: f64
+    pub gray: f64
+}
+
+/// Nine values, row by row. A row makes red, green or blue out of all three.
+@derive(Eq, Show)
+pub struct Matrix {
+    pub cells: Vec<i32>
+}
+
+pub fn Picture.tone(p: Picture) -> Tone {
+    Tone {
+        brightness: signal_of(p.brightness),
+        red: signal_of(p.red),
+        green: signal_of(p.green),
+        blue: signal_of(p.blue),
+        gray: p.gray.to_f64() / 100.0,
+    }
+}
+
+/// The picture nearest to `t`.
+pub fn Tone.picture(t: Tone) -> Picture {
+    Picture {
+        brightness: light_of(t.brightness),
+        red: light_of(t.red),
+        green: light_of(t.green),
+        blue: light_of(t.blue),
+        gray: std.f64.round(t.gray * 100.0).to_u16(),
+    }
+}
+
+priv fn signal_of(percent: u16) -> f64 { std.f64.pow(percent.to_f64() / 100.0, 1.0 / GAMMA) }
+
+priv fn light_of(signal: f64) -> u16 { std.f64.round(std.f64.pow(signal, GAMMA) * 100.0).to_u16() }
+
+/// The tone at `eased` of the way. Even steps of the signal look like even steps of light.
+pub fn blend(from: Tone, to: Tone, eased: f64) -> Tone {
+    Tone {
+        brightness: between(from.brightness, to.brightness, eased),
+        red: between(from.red, to.red, eased),
+        green: between(from.green, to.green, eased),
+        blue: between(from.blue, to.blue, eased),
+        gray: between(from.gray, to.gray, eased),
+    }
+}
+
+priv fn between(from: f64, to: f64, eased: f64) -> f64 { from * (1.0 - eased) + to * eased }
+
+pub fn Tone.matrix(t: Tone) -> Matrix {
+    let gains = [t.red, t.green, t.blue]
+    let cells: Vec<i32> = []
+    for i in 0..3 {
+        let gain = t.brightness * gains[i] * ONE.to_f64()
+        let exact = [gain * ((if i == j { 1.0 - t.gray } else { 0.0 }) + t.gray * WEIGHTS[j]) for j in 0..3]
+        for cell in whole(exact, std.f64.round(gain).to_i32()) { cells.push(cell) }
+    }
+    Matrix { cells }
+}
+
+/// `exact` in whole numbers with the sum `total`, so that white gets its color with no error.
+priv fn whole(exact: Vec<f64>, total: i32) -> Vec<i32> {
+    let cells = [std.f64.floor(x).to_i32() for x in exact]
+    let left = total
+    for cell in cells { left -= cell }
+    let rest = [x - std.f64.floor(x) for x in exact]
+    for _ in 0..left {
+        let best: u64 = 0
+        for j in 1..rest.len() { if rest[j] > rest[best] { best = j } }
+        cells[best] += 1
+        rest[best] = -1.0
+    }
+    cells
+}

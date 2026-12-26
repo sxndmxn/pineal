@@ -4,15 +4,11 @@ priv const SMALL: str = """
 [location]
 latitude = 34
 longitude = -118.24
-[monitor]
-manufacturer = "AOC"
-model = "Q27"
-
 """
 
 /// The settings of `SMALL` with `more` after them.
 priv fn small(more: str) -> Config fails { Problem } {
-    let config = parse_config("$SMALL$more")?
+    let config = parse_config("$SMALL\n$more")?
     check_config(config)?
     config
 }
@@ -29,14 +25,14 @@ test "config: a small file gets the defaults" {
     let config = small("")?
     assert config.mode == .Auto
     assert config.location == .Some(Place { latitude: 34.0, longitude: -118.24 })
-    assert config.day == Picture { brightness: 50, red: 50, green: 50, blue: 50 }
-    assert config.night == Picture { brightness: 5, red: 50, green: 0, blue: 0 }
-    assert config.monitor.ddcutil_path == "/usr/bin/ddcutil"
+    assert config.day == Picture {}
+    assert config.night == Picture { brightness: 10, red: 100, green: 0, blue: 0, gray: 100 }
     assert config.daemon.status_file == "$$XDG_RUNTIME_DIR/pineal/status.json"
 }
 
-test "config: a table that is there in part fills up with 50" {
-    assert small("[night]\nbrightness = 5")?.night == Picture { brightness: 5, red: 50, green: 50, blue: 50 }
+test "config: a table that is there in part keeps the defaults for the rest" {
+    assert small("[night]\nbrightness = 5")?.night == Picture { brightness: 5, red: 100, green: 0, blue: 0, gray: 100 }
+    assert small("[day]\nblue = 80")?.day == Picture { blue: 80 }
 }
 
 test "config: names the setting that is wrong" {
@@ -44,7 +40,7 @@ test "config: names the setting that is wrong" {
     assert trouble("[day]\nredd = 5") == "unknown setting day.redd"
     assert trouble("[day]\nred = \"5\"") == "day.red must be a whole number, 0 or more"
     assert trouble("[day]\nred = -5") == "day.red must be a whole number, 0 or more"
-    assert trouble("[day]\nred = 70000") == "day.red must be between 0 and 65535"
+    assert trouble("[monitor]\nmodel = \"x\"") == "unknown setting monitor"
     assert trouble("[day]\nred = 101") == "day.red must be between 0 and 100"
     assert trouble("[transition]\neasing = \"fast\"").starts_with("invalid transition.easing: ")
     assert trouble("[transition]\nmorning_anchor = \"middle\"") == "transition.morning_anchor must be start, center, or end"
@@ -57,7 +53,7 @@ test "config: names the setting that is wrong" {
 }
 
 test "config: checks the parts that go together" {
-    let config = Config { monitor: Monitor { manufacturer: "A", model: "B" } }
+    let config = Config {}
     assert (try check_config(config)) == .Err(Problem { why: "auto mode requires [location] latitude and longitude" })
     config.location = .Some(Place { latitude: 91.0, longitude: 0.0 })
     assert (try check_config(config)).is_err()
@@ -70,17 +66,16 @@ test "config: checks the parts that go together" {
 test "config: the environment goes over the file" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
         ("PINEAL_MODE", "FIXED"), ("PINEAL_LATITUDE", "1.5"), ("PINEAL_LONGITUDE", "2"),
-        ("PINEAL_MONITOR_SERIAL", "S"), ("PINEAL_NIGHT_BLUE", "7"), ("PINEAL_EVENING_ANCHOR", "End"),
-        ("PINEAL_AUDIT_SECONDS", "60"),
+        ("PINEAL_NIGHT_BLUE", "7"), ("PINEAL_EVENING_ANCHOR", "End"),
+        ("PINEAL_IDLE_TICK", "60"),
     ])?) } {
         let config = Config {}
         apply_env(mut config)?
         assert config.mode == .Fixed
         assert config.location == .Some(Place { latitude: 1.5, longitude: 2.0 })
-        assert config.monitor.serial == "S"
-        assert config.night == Picture { brightness: 5, red: 50, green: 0, blue: 7 }
+        assert config.night == Picture { brightness: 10, red: 100, green: 0, blue: 7, gray: 100 }
         assert config.transition.evening_anchor == .End
-        assert config.daemon.audit_seconds == 60
+        assert config.daemon.idle_tick_seconds == 60
     }
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PINEAL_LATITUDE", "1.5")])?) } {
         assert (try apply_env(mut Config {})).is_err()
@@ -103,6 +98,6 @@ test "config: paths grow from the home and the runtime folder" {
 
 test "config: the printed settings read back as the same settings" {
     let config = small("[day]\nred = 12\n[transition]\nevening_anchor = \"center\"")?
-    config.monitor.serial = "a \"b\" \\"
+    config.daemon.status_file = "a \"b\" \\"
     assert std.json.encode(parse_config(config.to_toml())?) == std.json.encode(config)
 }

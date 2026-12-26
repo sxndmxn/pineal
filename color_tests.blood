@@ -1,0 +1,47 @@
+namespace pineal
+
+test "color: full light changes nothing" {
+    assert (Picture {}).tone().matrix().cells == [256, 0, 0, 0, 256, 0, 0, 0, 256]
+}
+
+test "color: a red night has no green and no blue at all" {
+    for brightness in 1..101 {
+        let cells = Picture { brightness: brightness.to_u16(), red: 100, green: 0, blue: 0, gray: 100 }.tone().matrix().cells
+        for i in 3..9 { assert cells[i] == 0 }
+        // White gets the whole signal, and each color stays visible.
+        let white = std.f64.round(256.0 * std.f64.pow(brightness.to_f64() / 100.0, 1.0 / 2.2)).to_i32()
+        assert cells[0] + cells[1] + cells[2] == white
+        assert cells[0] > 0 && cells[1] > 0 && cells[2] > 0
+    }
+}
+
+test "color: percent is light, not signal" {
+    // 0.5 to the power 1 / 2.2 is 0.7297.
+    assert Picture { brightness: 50 }.tone().matrix().cells == [187, 0, 0, 0, 187, 0, 0, 0, 187]
+    assert Picture { green: 50, blue: 0 }.tone().matrix().cells == [256, 0, 0, 0, 187, 0, 0, 0, 0]
+}
+
+test "color: a tone gives its picture back" {
+    for n in 0..101 {
+        let n = n.to_u16()
+        let picture = Picture { brightness: n, red: 100 - n, green: n, blue: n, gray: n }
+        assert picture.tone().picture() == picture
+    }
+}
+
+test "color: a blend ends where it should, in small steps that never turn back" {
+    let day = (Picture {}).tone()
+    let night = Picture { brightness: 10, red: 100, green: 0, blue: 0, gray: 100 }.tone()
+    assert blend(day, night, 0.0) == day && blend(day, night, 1.0) == night
+    let last = day.matrix().cells
+    for step in 1..2001 {
+        let cells = blend(day, night, step.to_f64() / 2000.0).matrix().cells
+        // The green and blue that is left only gets less.
+        let green = cells[3] + cells[4] + cells[5]
+        let blue = cells[6] + cells[7] + cells[8]
+        assert green <= last[3] + last[4] + last[5] && blue <= last[6] + last[7] + last[8]
+        for i in 0..9 { assert std.i32.abs(cells[i] - last[i]) <= 2 }
+        last = cells
+    }
+    assert last == night.matrix().cells
+}

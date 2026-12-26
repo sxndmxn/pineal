@@ -1,4 +1,4 @@
-/// What the monitor should show at a moment, from the settings alone.
+/// What the screens should show at a moment, from the settings alone.
 ///
 /// A morning and an evening transition belong to each day. Every moment here is in nanoseconds
 /// since 1970 UTC, the way `Clock.wall` gives it.
@@ -22,8 +22,9 @@ pub struct Here {
 @derive(Eq, Show)
 pub struct Plan {
     pub phase: Phase
-    /// What the monitor should show now.
+    /// What the screens should show now, in percent and without rounding.
     pub desired: Picture
+    pub tone: Tone
     /// Where the running transition ends.
     pub target: Picture
     pub progress: f64 = 1.0
@@ -86,6 +87,7 @@ pub fn plan_at(config: Config, here: Here) -> Plan fails { Problem } {
     let plan = Plan {
         phase: if is_day { .Day } else { .Night },
         desired: steady,
+        tone: steady.tone(),
         target: steady,
         sunrise: if solar { .Some(events.morning) } else { .None },
         sunset: if solar { .Some(events.evening) } else { .None },
@@ -98,9 +100,11 @@ pub fn plan_at(config: Config, here: Here) -> Plan fails { Problem } {
     let from = if window.evening { config.day } else { config.night }
     let to = if window.evening { config.night } else { config.day }
     let progress = std.f64.clamp((now - window.start).to_f64() / (window.end - window.start).to_f64(), 0.0, 1.0)
+    let tone = blend(from.tone(), to.tone(), easing_of(config.transition.easing)?.at(progress))
     Plan {
         phase: if window.evening { .TransitioningToNight } else { .TransitioningToDay },
-        desired: blend(from, to, easing_of(config.transition.easing)?.at(progress)),
+        desired: tone.picture(),
+        tone,
         target: to,
         progress,
         transition_start: .Some(window.start),
@@ -142,20 +146,6 @@ priv fn events_on(config: Config, day: i64, zone: time.TimeZone) -> Events fails
 priv fn no_sun(day: i64) -> Problem {
     let date = std.time.format_date(std.time.civil_from_days(day))
     Problem { why: "sunrise or sunset does not occur on $date at these coordinates" }
-}
-
-/// The picture at `eased` of the way from `from` to `to`.
-pub fn blend(from: Picture, to: Picture, eased: f64) -> Picture {
-    Picture {
-        brightness: blend_level(from.brightness, to.brightness, eased),
-        red: blend_level(from.red, to.red, eased),
-        green: blend_level(from.green, to.green, eased),
-        blue: blend_level(from.blue, to.blue, eased),
-    }
-}
-
-priv fn blend_level(from: u16, to: u16, eased: f64) -> u16 {
-    std.f64.round(from.to_f64() * (1.0 - eased) + to.to_f64() * eased).to_u16()
 }
 
 /// The time now, in the zone of the computer.

@@ -1,6 +1,6 @@
 /// One request and one answer over the control socket.
 ///
-/// The client sends a line such as `night` or `set 10 80 0 0` and closes its side. The daemon
+/// The client sends a line such as `night` or `set 10 80 0 0 100` and closes its side. The daemon
 /// answers with one JSON object and closes the connection.
 namespace pineal
 
@@ -40,10 +40,11 @@ pub fn parse_request(line: str) -> Request fails { Problem } {
             red: level_at(words, 2, "red")?,
             green: level_at(words, 3, "green")?,
             blue: level_at(words, 4, "blue")?,
+            gray: if words.len() > 5 { level_at(words, 5, "gray")? } else { 0 },
         }),
         other => fail Problem { why: "unknown command \"$other\"" },
     }
-    let wanted: u64 = if request is .Set(_) { 5 } else { 1 }
+    let wanted: u64 = if request is .Set(_) { 6 } else { 1 }
     if words.len() > wanted { fail Problem { why: "unexpected request arguments" } }
     request
 }
@@ -61,7 +62,7 @@ pub fn Request.line(request: Request) -> str {
         .Resume => "resume",
         .Day => "day",
         .Night => "night",
-        .Set(p) => "set ${p.brightness} ${p.red} ${p.green} ${p.blue}",
+        .Set(p) => "set ${p.brightness} ${p.red} ${p.green} ${p.blue} ${p.gray}",
     }
 }
 
@@ -107,15 +108,20 @@ priv fn receive(fd: std.os.Fd, limit: u64) -> std.bytes.Bytes
 {
     let deadline = std.sys.Clock.now() + limit
     let got = std.bytes.Bytes.new()
-    let poll = std.sys.Poll.open()?
-    defer { std.sys.Poll.close(mut poll) ?? () }
-    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     loop {
         let now = std.sys.Clock.now()
         if now >= deadline { fail std.sys.io(.TimedOut, "") }
-        let events: Vec<std.sys.PollEvent> = []
-        if std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))? == 0 { continue }
+        if !readable_within(fd, deadline - now)? { continue }
         if std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 { return got }
         if got.len() > MAX_MESSAGE { fail std.sys.io(.Invalid, "") }
     }
+}
+
+/// Whether `fd` gets something to read, or its end, within `limit` nanoseconds.
+priv fn readable_within(fd: std.os.Fd, limit: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poll, mut events, .Some(limit))? > 0
 }

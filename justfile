@@ -5,18 +5,18 @@ default:
 build:
     blood build pineal.main -o pineal
 
-# Check the types and the style, run all tests, and try the program with a pretend monitor.
+# Check the types and the style, run all tests, and try the program with a pretend Hyprland.
 check: trial
     blood check
     blood lint
     blood test
 
-# Try the program with a pretend monitor. No real screen changes.
+# Try the program with a pretend Hyprland. No real screen changes.
 trial: build
     blood build pineal.trial.main -o trial
     ./trial ./pineal
 
-# Install for this user, and restart the daemons that run.
+# Install for this user, and restart the daemon if it runs.
 install: build
     #!/usr/bin/env bash
     set -euo pipefail

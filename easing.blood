@@ -1,4 +1,4 @@
-/// The curves that a change of the monitor can follow.
+/// The curves that a change of the picture can follow.
 namespace pineal
 
 /// How progress through a transition becomes progress of the picture.

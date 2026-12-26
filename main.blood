@@ -1,24 +1,25 @@
 /// The command line of `pineal`.
 namespace pineal
 
-priv const VERSION: str = "0.6.0"
+priv const VERSION: str = "0.7.0"
 
 priv const HELP: str = """
-Brightness and color of a DDC/CI monitor that follow the sun
+Brightness and color of the screens that follow the sun, through Hyprland
 
 Usage: pineal [OPTIONS] [COMMAND]
 
 Commands:
   daemon   Run the controller (the default)
-  preview  Show what the schedule wants now, without a change to the monitor
-  now      Show the picture that the monitor last said it shows
+  preview  Show what the schedule wants now, without a change to the screens
+  now      Show the picture that the screens have
   status   Show the whole state of the daemon
-  refresh  Check the monitor now, and correct it if needed
+  refresh  Give the picture to Hyprland again
   set      Hold a picture until `resume`:
-           set --brightness N --red N --green N --blue N
+           set --brightness N --red N --green N --blue N [--gray N]
+           N is percent of light. Gray 100 shows all colors as shades of one.
   day      Hold the day picture until `resume`
   night    Hold the night picture until `resume`
-  pause    Hold the picture that the monitor shows now
+  pause    Hold the picture that the screens show now
   resume   Follow the schedule again
   config   Show the settings in use
 
@@ -32,7 +33,7 @@ Options:
 
 """
 
-/// A command line that was read. `picture` holds the four values of `set`.
+/// A command line that was read. `picture` holds the values of `set`.
 priv struct Args {
     command: str = "daemon"
     config: Option<str> = Option.None
@@ -46,7 +47,7 @@ priv struct Args {
 priv const COMMANDS: [str; 11] = ["daemon", "preview", "now", "status", "refresh", "set", "day", "night", "pause", "resume", "config"]
 
 pub fn main() -> u8
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
 {
     let args = try { parse_args(std.os.args())? } catch {
         Problem { why } => {
@@ -86,7 +87,7 @@ priv fn parse_args(words: Vec<str>) -> Args fails { Problem } {
             }
         }
         i += 1
-        let takes_value = word is "-c" | "--config" | "--brightness" | "--red" | "--green" | "--blue"
+        let takes_value = word is "-c" | "--config" | "--brightness" | "--red" | "--green" | "--blue" | "--gray"
         if takes_value && value is .None {
             if i >= words.len() { fail Problem { why: "$word needs a value" } }
             value = .Some(words[i].clone())
@@ -95,7 +96,7 @@ priv fn parse_args(words: Vec<str>) -> Args fails { Problem } {
         if !takes_value && value is .Some(_) { fail Problem { why: "$word takes no value" } }
         match word {
             "-c" | "--config" => args.config = value,
-            "--brightness" | "--red" | "--green" | "--blue" => {
+            "--brightness" | "--red" | "--green" | "--blue" | "--gray" => {
                 let _ = levels.insert(word.clone(), level_of(parse_count(value ?? "", word)?, word)?)
             },
             "--json" => args.json = true,
@@ -121,9 +122,10 @@ priv fn parse_args(words: Vec<str>) -> Args fails { Problem } {
             red: level_in(levels, "--red")?,
             green: level_in(levels, "--green")?,
             blue: level_in(levels, "--blue")?,
+            gray: levels.get_cloned("--gray") ?? 0,
         }
     } else if levels.len() > 0 {
-        fail Problem { why: "only the set command takes --brightness, --red, --green and --blue" }
+        fail Problem { why: "only the set command takes --brightness, --red, --green, --blue and --gray" }
     }
     args
 }
@@ -134,14 +136,14 @@ priv fn level_in(levels: Map<str, u16>, name: str) -> u16 fails { Problem } {
 
 /// Does the command and returns what to print.
 priv fn run(args: Args) -> str
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
     fails { Problem }
 {
     let path = config_path(args.config)?
     let config = load_config(path)?
     match args.command {
         "daemon" => {
-            provide { Panel.Ddcutil(config.monitor.clone()) } { run_daemon(config, args.loudness)? }
+            run_daemon(config, args.loudness)?
             ""
         },
         "preview" => {
@@ -152,9 +154,9 @@ priv fn run(args: Args) -> str
         "config" => if args.json { json_text(config) } else { "# $path\n${config.to_toml()}" },
         "now" => {
             let status = request(config, .Status)?
-            if status.last_error is .Some(why) { fail Problem { why: "monitor state is stale: $why" } }
+            if status.last_error is .Some(why) { fail Problem { why: "the screens may not show the picture: $why" } }
             let .Some(actual) = status.actual else {
-                fail Problem { why: "daemon has not successfully verified a monitor state" }
+                fail Problem { why: "the daemon has not shown a picture yet" }
             }
             if args.json { "${std.json.encode(actual)}\n" } else { "$actual\n" }
         },
@@ -172,11 +174,9 @@ priv fn state_text(args: Args, status: Status) -> str { if args.json { json_text
 
 priv fn json_text<T: std.Json>(value: T) -> str { "${std.json.encode_pretty(value)}\n" }
 
-/// Asks the daemon. The wait covers the most that it can have to do with `ddcutil` first: finish
-/// a check with a correction, then follow the schedule twice for a pause. Each step has its own limit.
+/// Asks the daemon. The wait covers a slow Hyprland that the daemon has to connect to again first.
 priv fn request(config: Config, what: Request) -> Status
     needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { Problem }
 {
-    let limit = (config.monitor.command_timeout_seconds * 7 + 5) * SECOND_NS
-    ask(socket_path(expand_path(config.daemon.status_file)?), what, limit)?
+    ask(socket_path(expand_path(config.daemon.status_file)?), what, 6 * ANSWER_LIMIT)?
 }

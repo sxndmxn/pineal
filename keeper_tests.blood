@@ -1,109 +1,48 @@
 namespace pineal
 
-/// A monitor in memory. It says `lie` in place of what it shows, when there is one.
-@derive(Copy)
-priv struct Screen {
-    shown: Picture = Picture {}
-    writes: u64 = 0
-    broken: bool = false
-    lie: Option<Picture> = Option.None
-}
-
-priv service ScreenControl {
-    fn change(shown: Picture, broken: bool, lie: Option<Picture>);
-    fn screen() -> Screen;
-}
-
-priv layer Panel.Memory: Panel, ScreenControl {
-    let state: std.sync.Shared<std.sync.Mutex<Screen>> = std.sync.Shared.new_mutex<Screen>(Screen {})
-
-    fn apply(picture: Picture) -> Picture fails { Problem } {
-        let result: Result<Picture, Problem> = state.with_mutex { mut s =>
-            if s.broken { .Err(Problem { why: "no monitor" }) } else {
-                s.writes += 1
-                s.shown = picture
-                .Ok(s.lie ?? picture)
-            }
-        }
-        result?
-    }
-    fn read() -> Picture fails { Problem } {
-        let result: Result<Picture, Problem> = state.with_mutex { mut s =>
-            if s.broken { .Err(Problem { why: "no monitor" }) } else { .Ok(s.shown) }
-        }
-        result?
-    }
-    fn change(shown: Picture, broken: bool, lie: Option<Picture>) {
-        state.with_mutex { mut s => s = Screen { shown, broken, lie, writes: s.writes } }
-    }
-    fn screen() -> Screen {
-        state.with_mutex { mut s => s }
-    }
-}
-
 /// Always at noon of a day with fixed times.
 priv fn noon() -> Here { Here { now: (20614 * DAY + DAY / 2) * SECOND, zone: time.TimeZone.utc() } }
 
 priv fn keeper() -> Keeper { Keeper { config: Config { mode: .Fixed } } }
 
-test "keeper: writes only when something is to change" {
-    provide { Panel.Memory } {
-        let k = keeper()
-        let _ = k.follow(noon())?
-        let _ = k.follow(noon())?
-        assert ScreenControl.screen().writes == 1
-        assert k.actual == .Some(k.config.day) && k.error is .None && k.verified_at == .Some(noon().now)
-        let _ = k.handle(.Status, noon())?
-        let _ = k.handle(.Refresh, noon())?
-        assert ScreenControl.screen().writes == 1
-    }
+/// Follows `plan`, as the daemon does when Hyprland answers.
+priv fn follow(mut k: Keeper) -> bool fails { Problem } {
+    let plan = k.plan(noon())?
+    let wanted = k.wants(plan)
+    if wanted { k.took(plan, ["DP-1"], noon().now) }
+    wanted
 }
 
-test "keeper: a check corrects a change from outside" {
-    provide { Panel.Memory } {
-        let k = keeper()
-        let _ = k.follow(noon())?
-        ScreenControl.change(k.config.night, false, .None)
-        let _ = k.audit(noon())?
-        assert ScreenControl.screen().shown == k.config.day
-        let _ = k.audit(noon())?
-        assert ScreenControl.screen().writes == 2
-    }
+test "keeper: the screens need a picture once" {
+    let k = keeper()
+    assert k.actual() is .None
+    assert follow(mut k)? && !follow(mut k)?
+    assert k.actual() == .Some(k.config.day) && k.shown_at == .Some(noon().now) && k.screens == ["DP-1"]
+    let _ = k.handle(.Status, noon())?
+    assert !follow(mut k)?
+    let _ = k.handle(.Refresh, noon())?
+    assert follow(mut k)?
 }
 
 test "keeper: a pause holds, a person decides, and resume gives back" {
-    provide { Panel.Memory } {
-        let k = keeper()
-        let mine = Picture { brightness: 10, red: 80, green: 0, blue: 0 }
-        let plan = k.handle(.Set(mine), noon())?
-        assert k.hold == .Manual && plan.desired == mine && plan.target == mine
-        let _ = k.handle(.Pause, noon())?
-        assert k.hold == .Paused && k.held == .Some(mine)
-        let _ = k.handle(.Night, noon())?
-        assert k.hold == .Manual && ScreenControl.screen().shown == k.config.night
-        let _ = k.handle(.Resume, noon())?
-        assert k.hold == .Automatic && ScreenControl.screen().shown == k.config.day
-        assert (try k.handle(.Set(Picture { red: 101 }), noon())) == .Err(Problem { why: "state.red must be between 0 and 100" })
-        assert k.hold == .Automatic
-    }
+    let k = keeper()
+    let mine = Picture { brightness: 10, red: 80, green: 0, blue: 0 }
+    let plan = k.handle(.Set(mine), noon())?
+    assert k.hold == .Manual && plan.desired == mine && plan.target == mine
+    let _ = k.handle(.Pause, noon())?
+    assert k.hold == .Paused && k.held == .Some(mine.tone())
+    assert k.handle(.Night, noon())?.desired == k.config.night && k.hold == .Manual
+    assert k.handle(.Resume, noon())?.desired == k.config.day && k.hold == .Automatic
 }
 
-test "keeper: an error stays until a try succeeds" {
-    provide { Panel.Memory } {
-        let k = keeper()
-        ScreenControl.change(Picture {}, true, .None)
-        let _ = k.follow(noon())?
-        assert k.error == .Some("no monitor") && k.actual is .None
-        let _ = k.handle(.Night, noon())?
-        assert k.error == .Some("no monitor") && k.held == .Some(k.config.night)
-
-        ScreenControl.change(Picture {}, false, .Some(Picture {}))
-        let _ = k.follow(noon())?
-        assert (k.error ?? "").contains("unexpected state") && k.actual == .Some(Picture {})
-        ScreenControl.change(Picture {}, false, .None)
-        let _ = k.follow(noon())?
-        assert k.error is .None && ScreenControl.screen().shown == k.config.night
-    }
+test "keeper: an error stays until the screens have the picture again" {
+    let k = keeper()
+    assert follow(mut k)?
+    k.lost("Hyprland is away")
+    assert k.error == .Some("Hyprland is away") && k.actual() is .None && k.screens.is_empty()
+    let _ = k.handle(.Night, noon())?
+    assert k.error is .Some(_) && follow(mut k)? && k.error is .None
+    assert k.actual() == .Some(k.config.night)
 }
 
 test "daemon: the wait after errors doubles up to its limit" {
@@ -113,7 +52,7 @@ test "daemon: the wait after errors doubles up to its limit" {
 }
 
 test "protocol: requests read back as they were" {
-    for request in [Request.Status, .Refresh, .Pause, .Resume, .Day, .Night, .Set(Picture { brightness: 1, red: 2, green: 3, blue: 4 })] {
+    for request in [Request.Status, .Refresh, .Pause, .Resume, .Day, .Night, .Set(Picture { brightness: 1, red: 2, green: 3, blue: 4, gray: 5 })] {
         assert parse_request("${request.line()}\n")? == request
     }
 }
@@ -123,7 +62,9 @@ test "protocol: refuses what it does not know" {
     assert (try parse_request("status now")) == .Err(Problem { why: "unexpected request arguments" })
     assert (try parse_request("set 1 2 3")) == .Err(Problem { why: "set requires blue" })
     assert (try parse_request("off")) == .Err(Problem { why: "unknown command \"off\"" })
-    assert (try parse_request("set 1 2 3 70000")).is_err()
+    assert (try parse_request("set 1 2 3 101")).is_err()
+    assert (try parse_request("set 1 2 3 4 5 6")).is_err()
+    assert parse_request("set 1 2 3 4")? == .Set(Picture { brightness: 1, red: 2, green: 3, blue: 4 })
 }
 
 test "protocol: the socket stands beside the status file" {

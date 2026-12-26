@@ -1,0 +1,254 @@
+/// The colors of all screens, through Hyprland, in plain Wayland messages over its socket.
+///
+/// Hyprland puts the matrix into the graphics card, after everything is drawn. The monitor keeps
+/// its own settings, and Hyprland takes the matrix away when this connection ends for any reason.
+namespace pineal
+
+priv const MANAGER: str = "hyprland_ctm_control_manager_v1"
+/// The objects that every connection has. `SYNC` is used again for each round trip.
+priv const DISPLAY: u32 = 1
+priv const REGISTRY: u32 = 2
+priv const SYNC: u32 = 3
+priv const FIRST_FREE: u32 = 4
+/// How long Hyprland may take for one round trip.
+priv const ANSWER_LIMIT: u64 = 3 * SECOND_NS
+
+/// One connected screen: its object here, its number in the registry, and its name, such as DP-1.
+priv struct Screen {
+    id: u32
+    global: u32
+    name: str = ""
+}
+
+/// What the messages from Hyprland said so far.
+pub struct Desk {
+    priv next_id: u32 = FIRST_FREE
+    /// The color manager, or 0 when Hyprland did not name one yet.
+    priv manager: u32 = 0
+    priv screens: Vec<Screen> = []
+    priv synced: bool = false
+    priv blocked: bool = false
+    /// A screen came or went since the last picture.
+    pub changed: bool = false
+}
+
+/// An open connection.
+pub linear struct Link {
+    pub fd: std.os.Fd
+    priv got: std.bytes.Bytes
+    pub desk: Desk
+}
+
+/// Connects to Hyprland and takes the control of the colors.
+pub fn open_link() -> Link
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { Problem }
+{
+    let path = wayland_path()?
+    let fd = try { std.sys.Unix.connect(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "cannot connect to Hyprland at $path: ${kind.message()}" },
+    }
+    let link = Link { fd, got: std.bytes.Bytes.new(), desk: Desk {} }
+    let ready: Result<(), Problem> = try {
+        let hello = std.bytes.Bytes.new()
+        put_message(mut hello, DISPLAY, 1, [REGISTRY])
+        link.round_trip(move hello)?
+        if link.desk.manager == 0 { fail Problem { why: "this desktop has no $MANAGER; Pineal needs Hyprland" } }
+        // The names of the screens, and `blocked`, come after the binds of the first round.
+        link.round_trip(std.bytes.Bytes.new())?
+    }
+    match ready {
+        .Ok(_) => link,
+        .Err(problem) => {
+            close_link(move link)
+            fail problem
+        },
+    }
+}
+
+pub fn close_link(move link: Link) needs { std.sys.Net } {
+    let Link { fd, .. } = link
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// The names of the screens that are connected.
+pub fn Desk.names(desk: Desk) -> Vec<str> { [screen.name.clone() for screen in desk.screens] }
+
+/// Shows `matrix` on every screen, all in one move, and returns when Hyprland has taken it.
+pub fn Link.show(mut link: Link, matrix: Matrix)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Problem }
+{
+    link.desk.changed = false
+    let out = std.bytes.Bytes.new()
+    for screen in link.desk.screens {
+        let words: Vec<u32> = [screen.id]
+        for cell in matrix.cells { words.push(cell.to_u32()) }
+        put_message(mut out, link.desk.manager, 0, words)
+    }
+    put_message(mut out, link.desk.manager, 1, [])
+    link.round_trip(move out)?
+}
+
+/// Reads what Hyprland sent. Call it when `fd` is readable.
+pub fn Link.listen(mut link: Link) needs { std.sys.Net } fails { Problem } {
+    let count = try { std.sys.Net.recv_upto(link.fd, mut link.got, 65536)? } catch {
+        std.sys.IoError { kind, .. } => fail lost(kind.message()),
+    }
+    if count == 0 { fail lost("it closed the connection") }
+    let replies = std.bytes.Bytes.new()
+    take_messages(mut link.desk, mut link.got, mut replies)?
+    link.send(replies)?
+}
+
+priv fn lost(why: str) -> Problem { Problem { why: "lost Hyprland: $why" } }
+
+priv fn Link.send(mut link: Link, bytes: std.bytes.Bytes) needs { std.sys.Net } fails { Problem } {
+    if bytes.len() == 0 { return }
+    try { std.sys.Net.send(link.fd, bytes.view_of())? } catch {
+        std.sys.IoError { kind, .. } => {
+            // Hyprland says why it hangs up before it does.
+            let _ = std.sys.Net.recv_upto(link.fd, mut link.got, 65536) ?? 0
+            take_messages(mut link.desk, mut link.got, mut std.bytes.Bytes.new())?
+            fail lost(kind.message())
+        },
+    }
+}
+
+/// Sends `out` and waits until Hyprland has done all of it.
+priv fn Link.round_trip(mut link: Link, move out: std.bytes.Bytes)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Problem }
+{
+    put_message(mut out, DISPLAY, 0, [SYNC])
+    link.desk.synced = false
+    link.send(out)?
+    let deadline = std.sys.Clock.now() + ANSWER_LIMIT
+    while !link.desk.synced {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail Problem { why: "Hyprland does not answer" } }
+        let ready = try { readable_within(link.fd, deadline - now)? } catch {
+            std.sys.IoError { kind, .. } => fail lost(kind.message()),
+        }
+        if !ready { continue }
+        link.listen()?
+    }
+    if link.desk.blocked {
+        fail Problem { why: "another program, such as hyprsunset, already controls the colors; stop it first" }
+    }
+}
+
+/// Where Hyprland listens: `$$WAYLAND_DISPLAY`, or the first Wayland socket that is there.
+priv fn wayland_path() -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let named = full_var("WAYLAND_DISPLAY")
+    if named is .Some(name) && name.starts_with("/") { return name.clone() }
+    let .Some(dir) = full_var("XDG_RUNTIME_DIR") else { fail Problem { why: "XDG_RUNTIME_DIR is unavailable" } }
+    if named is .Some(name) { return std.path.join(dir, name) }
+    for i in 0..10 {
+        let path = std.path.join(dir, "wayland-$i")
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    fail Problem { why: "Hyprland is not running: there is no Wayland socket in $dir" }
+}
+
+// ---- The messages ----
+//
+// A message is the object, then the size and the number of the request or event, then the
+// arguments, all in 32-bit words. A text is its length with a 0 at the end, then its bytes, filled
+// up to a whole word.
+
+priv fn put_message(mut out: std.bytes.Bytes, object: u32, opcode: u32, words: Vec<u32>) {
+    put_head(mut out, object, opcode, words.len() * 4)
+    for word in words { out.push_u32_le(word) }
+}
+
+priv fn put_head(mut out: std.bytes.Bytes, object: u32, opcode: u32, size: u64) {
+    out.push_u32_le(object)
+    out.push_u32_le((size + 8).to_u32() << 16 | opcode)
+}
+
+/// `bind` of the registry: it names the interface and the version of the new object.
+priv fn put_bind(mut out: std.bytes.Bytes, global: u32, interface: str, version: u32, id: u32) {
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(global)
+    put_text(mut body, interface)
+    body.push_u32_le(version)
+    body.push_u32_le(id)
+    put_head(mut out, REGISTRY, 0, body.len())
+    out.push_bytes(body.view_of())
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    out.push_u32_le((bytes.len() + 1).to_u32())
+    out.push_bytes(bytes)
+    out.push_byte(0)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+}
+
+/// Handles every whole message in `got` and takes it out. `replies` gets what to send back.
+priv fn take_messages(mut desk: Desk, mut got: std.bytes.Bytes, mut replies: std.bytes.Bytes) fails { Problem } {
+    let at: u64 = 0
+    loop {
+        let bytes = got.view_of()
+        if bytes.len() < at + 8 { break }
+        let head = std.bytes.load_u32_le(bytes, at + 4)
+        let size = (head >> 16).to_u64()
+        if size < 8 || size % 4 != 0 { fail Problem { why: "Hyprland sent a message that is not Wayland" } }
+        if bytes.len() < at + size { break }
+        take_event(mut desk, std.bytes.load_u32_le(bytes, at), head & 0xffff, bytes[at + 8..at + size], mut replies)?
+        at += size
+    }
+    got.consume(at)
+}
+
+priv fn take_event(mut desk: Desk, object: u32, opcode: u32, body: [u8], mut replies: std.bytes.Bytes) fails { Problem } {
+    if object == DISPLAY && opcode == 0 { fail Problem { why: "Hyprland refused a request: ${text_at(body, 8)?}" } }
+    // Hyprland gives the number of a finished `sync` back, and only then is it free again.
+    if object == DISPLAY && opcode == 1 && word_at(body, 0)? == SYNC { desk.synced = true }
+    if object == REGISTRY && opcode == 0 {
+        let global = word_at(body, 0)?
+        let interface = text_at(body, 4)?
+        let version = word_at(body, body.len() - 4)?
+        if interface == MANAGER && desk.manager == 0 {
+            desk.manager = desk.new_id()
+            put_bind(mut replies, global, interface, std.num.min(version, 2), desk.manager)
+        }
+        // Version 4 is the first that tells the name.
+        if interface == "wl_output" {
+            let id = desk.new_id()
+            put_bind(mut replies, global, interface, std.num.min(version, 4), id)
+            desk.screens.push(Screen { id, global })
+            desk.changed = true
+        }
+    }
+    if object == REGISTRY && opcode == 1 {
+        let global = word_at(body, 0)?
+        for screen in desk.screens { if screen.global == global { put_message(mut replies, screen.id, 0, []) } }
+        let before = desk.screens.len()
+        desk.screens.retain { screen => screen.global != global }
+        if desk.screens.len() != before { desk.changed = true }
+    }
+    if object == desk.manager && object != 0 && opcode == 0 { desk.blocked = true }
+    if opcode == 4 {
+        for i in 0..desk.screens.len() {
+            if desk.screens[i].id == object { desk.screens[i].name = text_at(body, 0)? }
+        }
+    }
+}
+
+priv fn Desk.new_id(mut desk: Desk) -> u32 {
+    desk.next_id += 1
+    desk.next_id - 1
+}
+
+priv fn word_at(body: [u8], at: u64) -> u32 fails { Problem } {
+    if body.len() < 4 || at > body.len() - 4 { fail Problem { why: "Hyprland sent a message that is too short" } }
+    std.bytes.load_u32_le(body, at)
+}
+
+priv fn text_at(body: [u8], at: u64) -> str fails { Problem } {
+    let size = word_at(body, at)?.to_u64()
+    if size == 0 { return "" }
+    if size > body.len() - at - 4 { fail Problem { why: "Hyprland sent a message that is too short" } }
+    try { std.bytes.to_str(body[at + 4..at + 3 + size])? } catch {
+        std.Malformed { .. } => fail Problem { why: "Hyprland sent a text that is not UTF-8" },
+    }
+}

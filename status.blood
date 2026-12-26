@@ -4,7 +4,7 @@ namespace pineal
 /// The whole state of the daemon. `schema_version` goes up when a field changes its meaning.
 @derive(Eq, std.Json)
 pub struct Status {
-    pub schema_version: u64 = 2
+    pub schema_version: u64 = 3
     pub updated_at: str
     pub mode: Mode
     pub phase: Phase
@@ -13,6 +13,8 @@ pub struct Status {
     pub target: Picture
     pub progress: f64
     pub override_mode: Hold
+    /// The screens that show it, such as DP-1.
+    pub screens: Vec<str>
     pub sunrise: Option<str>
     pub sunset: Option<str>
     pub wakeup: Option<str>
@@ -47,10 +49,11 @@ pub fn status_of(keeper: Keeper, plan: Plan, here: Here) -> Status {
         mode: keeper.config.mode,
         phase: shown.phase,
         desired: shown.desired,
-        actual: keeper.actual,
+        actual: keeper.actual(),
         target: shown.target,
         progress: shown.progress,
         override_mode: keeper.hold,
+        screens: keeper.screens.clone(),
         sunrise: shown.sunrise,
         sunset: shown.sunset,
         wakeup: shown.wakeup,
@@ -58,7 +61,7 @@ pub fn status_of(keeper: Keeper, plan: Plan, here: Here) -> Status {
         transition_start: shown.transition_start,
         transition_end: shown.transition_end,
         next_transition: shown.next_transition,
-        last_verified_at: maybe_text(keeper.verified_at, here.zone),
+        last_verified_at: maybe_text(keeper.shown_at, here.zone),
         last_error: keeper.error.clone(),
     }
 }
@@ -100,7 +103,7 @@ pub fn Preview.text(p: Preview) -> str {
 pub fn Status.text(s: Status) -> str {
     let actual = match s.actual { .Some(picture) => "$picture", .None => "unknown" }
     let out = "mode=${name_of(s.mode)}\nphase=${name_of(s.phase)}\ndesired=${s.desired}\nactual=$actual\ntarget=${s.target}\n"
-    out.push("progress=${std.text.fmt_f64_fixed(s.progress, 3)}\noverride=${name_of(s.override_mode)}\n")
+    out.push("progress=${std.text.fmt_f64_fixed(s.progress, 3)}\noverride=${name_of(s.override_mode)}\nscreens=${std.text.join(s.screens, " ")}\n")
     push_line(mut out, "sunrise", s.sunrise)
     push_line(mut out, "sunset", s.sunset)
     push_line(mut out, "wakeup", s.wakeup)

@@ -1,5 +1,5 @@
 [Unit]
-Description=Pineal solar DDC/CI monitor controller
+Description=Pineal, screen colors that follow the sun
 Documentation=https://github.com/sxndmxn/pineal
 After=graphical-session.target
 PartOf=graphical-session.target

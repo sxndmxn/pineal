@@ -4,6 +4,21 @@ All notable changes to Pineal, which was called Circadian+ before, are documente
 
 ## [Unreleased]
 
+### Colors through Hyprland (0.7.0)
+
+- Pineal sets brightness and color with the color matrix of Hyprland, and no
+  longer with `ddcutil`. The settings of the monitor stay as they are, so
+  another computer on the same monitor gets normal colors.
+- One daemon does all screens, also new ones.
+- A picture is in percent of light, and 100 is the screen as it is. The new
+  value `gray` turns colors into shades of one, so that a red night stays
+  readable. The night default is brightness 10, red 100, green 0, blue 0, gray 100.
+- An evening goes in steps of 1/256 of the signal, not one step every 5 minutes.
+- The settings `[monitor]` and `daemon.audit_seconds` are gone, with their
+  variables. An old settings file needs new `[day]` and `[night]` values.
+- The status JSON has `schema_version` 3, with `gray` in each picture and the
+  names of the `screens`.
+
 ### Renamed to Pineal (0.6.0)
 
 - The program is `pineal` now, in `~/.local/bin`. The settings are in
