@@ -2,7 +2,7 @@
 ///
 /// A morning and an evening transition belong to each day. Every moment here is in nanoseconds
 /// since 1970 UTC, the way `Clock.wall` gives it.
-namespace circadian_plus
+namespace pineal
 
 priv const SECOND: i64 = 1_000_000_000
 priv const DAY: i64 = 86400

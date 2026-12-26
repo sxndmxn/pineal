@@ -1,11 +1,11 @@
-/// Tries a real `circadian-plus` with a pretend monitor, so no real screen changes.
+/// Tries a real `pineal` with a pretend monitor, so no real screen changes.
 ///
-/// `just trial` builds both programs and runs `./trial ./circadian-plus`. The settings point
+/// `just trial` builds both programs and runs `./trial ./pineal`. The settings point
 /// `ddcutil_path` at this same program, which then plays `ddcutil`: a folder holds what the
 /// pretend monitor shows, a log of the commands, and files that make it fail.
-namespace circadian_plus.trial
+namespace pineal.trial
 
-priv const DIR: str = "CIRCADIAN_PLUS_TRIAL"
+priv const DIR: str = "PINEAL_TRIAL"
 priv const SECOND: u64 = 1_000_000_000
 
 /// What went wrong in a scenario.
@@ -29,7 +29,7 @@ pub fn main() -> u8
         return try { pretend(dir, args)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => 1 }
     }
     if args.len() != 1 {
-        std.sys.Stdio.eprintln("Usage: trial PATH-OF-CIRCADIAN-PLUS")
+        std.sys.Stdio.eprintln("Usage: trial PATH-OF-PINEAL")
         return 2
     }
     let program = args[0]
@@ -102,7 +102,7 @@ priv fn run_one(program: str, name: str)
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix }
     fails { Broken, std.sys.IoError, std.Malformed }
 {
-    let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "circadian-plus-trial-${std.sys.Process.pid()}")
+    let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "pineal-trial-${std.sys.Process.pid()}")
     std.sys.Fs.make_dir_all(dir)?
     defer { std.sys.Fs.remove_tree(dir) ?? () }
     put(dir, "shown", DAY)?
@@ -224,7 +224,7 @@ priv fn bad_requests(rig: Rig)
     let empty = send(rig, "\n")?
     expect(empty.contains("empty request"), "an empty line: $empty")?
     let (code, _, err) = rig.call(["daemon"])?
-    expect(code == 1 && err.contains("another Circadian+ daemon is already listening"), "a second daemon: $err")?
+    expect(code == 1 && err.contains("another Pineal daemon is already listening"), "a second daemon: $err")?
     expect_status(rig, "status", "automatic", DAY)?
     for file in ["control.sock", "status.json"] {
         let mode = std.sys.Fs.stat("${rig.dir}/run/$file")?.mode & 0o777

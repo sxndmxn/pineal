@@ -1,5 +1,5 @@
-/// The settings: a TOML file, then the `CIRCADIAN_PLUS_*` variables on top, then the checks.
-namespace circadian_plus
+/// The settings: a TOML file, then the `PINEAL_*` variables on top, then the checks.
+namespace pineal
 
 /// One line that says what is wrong.
 @derive(Eq, Show)
@@ -65,7 +65,7 @@ pub struct Daemon {
     pub retry_seconds: u64 = 5
     pub max_retry_seconds: u64 = 60
     pub audit_seconds: u64 = 900
-    pub status_file: str = "$$XDG_RUNTIME_DIR/circadian-plus/status.json"
+    pub status_file: str = "$$XDG_RUNTIME_DIR/pineal/status.json"
 }
 
 /// Every setting. The names are the names in the file and in `config --json`.
@@ -84,20 +84,20 @@ pub struct Config {
 /// Where the settings are: `explicit`, or the first file that exists of the usual places.
 pub fn config_path(explicit: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     if explicit is .Some(path) { return path.clone() }
-    let places: Vec<str> = ["circadian-plus.toml"]
+    let places: Vec<str> = ["pineal.toml"]
     let base: Option<str> = match full_var("XDG_CONFIG_HOME") {
         .Some(dir) if dir.starts_with("/") => .Some(dir.clone()),
         _ => match full_var("HOME") { .Some(home) => .Some(std.path.join(home, ".config")), .None => .None },
     }
     if base is .Some(dir) {
-        places.push(std.path.join(dir, "circadian-plus/config.toml"))
-        places.push(std.path.join(dir, "circadian-plus.toml"))
+        places.push(std.path.join(dir, "pineal/config.toml"))
+        places.push(std.path.join(dir, "pineal.toml"))
     }
     for place in places {
         let kind = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(place))).ok()
         if kind is .Some(entry) && entry.kind is .File { return place.clone() }
     }
-    fail Problem { why: "no config found; create ~/.config/circadian-plus/config.toml or pass --config" }
+    fail Problem { why: "no config found; create ~/.config/pineal/config.toml or pass --config" }
 }
 
 /// The settings in the file at `path`, with the environment on top, checked.
@@ -270,9 +270,9 @@ priv fn anchor_of(text: str, name: str) -> Anchor fails { Problem } {
     }
 }
 
-/// Puts the `CIRCADIAN_PLUS_*` variables over the settings of the file.
+/// Puts the `PINEAL_*` variables over the settings of the file.
 pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
-    if setting("MODE") is .Some(v) { config.mode = mode_of(v.ascii_lower_str(), "CIRCADIAN_PLUS_MODE")? }
+    if setting("MODE") is .Some(v) { config.mode = mode_of(v.ascii_lower_str(), "PINEAL_MODE")? }
 
     let latitude = env_number("LATITUDE")?
     let longitude = env_number("LONGITUDE")?
@@ -282,7 +282,7 @@ pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
         config.location = .Some(Place { latitude: north, longitude: east })
     } else if latitude.is_some() || longitude.is_some() {
         fail Problem {
-            why: "CIRCADIAN_PLUS_LATITUDE and CIRCADIAN_PLUS_LONGITUDE must be set together when [location] is absent"
+            why: "PINEAL_LATITUDE and PINEAL_LONGITUDE must be set together when [location] is absent"
         }
     }
 
@@ -297,10 +297,10 @@ pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
     env_count("EVENING_DURATION", mut config.transition.evening_duration_minutes)?
     env_text("EASING", mut config.transition.easing)
     if setting("MORNING_ANCHOR") is .Some(v) {
-        config.transition.morning_anchor = anchor_of(v.ascii_lower_str(), "CIRCADIAN_PLUS_MORNING_ANCHOR")?
+        config.transition.morning_anchor = anchor_of(v.ascii_lower_str(), "PINEAL_MORNING_ANCHOR")?
     }
     if setting("EVENING_ANCHOR") is .Some(v) {
-        config.transition.evening_anchor = anchor_of(v.ascii_lower_str(), "CIRCADIAN_PLUS_EVENING_ANCHOR")?
+        config.transition.evening_anchor = anchor_of(v.ascii_lower_str(), "PINEAL_EVENING_ANCHOR")?
     }
     env_text("WAKEUP", mut config.schedule.wakeup)
     env_text("BEDTIME", mut config.schedule.bedtime)
@@ -312,7 +312,7 @@ pub fn apply_env(mut config: Config) needs { std.sys.Env } fails { Problem } {
     env_text("STATUS_FILE", mut config.daemon.status_file)
 }
 
-priv fn setting(name: str) -> Option<str> needs { std.sys.Env } { std.sys.Env.var("CIRCADIAN_PLUS_$name") }
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } { std.sys.Env.var("PINEAL_$name") }
 
 priv fn env_text(name: str, mut into: str) needs { std.sys.Env } {
     if setting(name) is .Some(v) { into = v.clone() }
@@ -320,13 +320,13 @@ priv fn env_text(name: str, mut into: str) needs { std.sys.Env } {
 
 priv fn env_count(name: str, mut into: u64) needs { std.sys.Env } fails { Problem } {
     let .Some(v) = setting(name) else { return }
-    into = parse_count(v, "CIRCADIAN_PLUS_$name")?
+    into = parse_count(v, "PINEAL_$name")?
 }
 
 priv fn env_number(name: str) -> Option<f64> needs { std.sys.Env } fails { Problem } {
     let .Some(v) = setting(name) else { return .None }
     .Some(try { std.num.parse_f64(v)? } catch {
-        std.Malformed { .. } => fail Problem { why: "invalid CIRCADIAN_PLUS_$name: $v is not a number" },
+        std.Malformed { .. } => fail Problem { why: "invalid PINEAL_$name: $v is not a number" },
     })
 }
 
@@ -339,7 +339,7 @@ priv fn env_picture(profile: str, mut picture: Picture) needs { std.sys.Env } fa
 
 priv fn env_level(name: str, mut into: u16) needs { std.sys.Env } fails { Problem } {
     let .Some(v) = setting(name) else { return }
-    into = level_of(parse_count(v, "CIRCADIAN_PLUS_$name")?, "CIRCADIAN_PLUS_$name")?
+    into = level_of(parse_count(v, "PINEAL_$name")?, "PINEAL_$name")?
 }
 
 /// `text` as a whole number, for `name`.

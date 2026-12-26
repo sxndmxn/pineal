@@ -1,6 +1,6 @@
-# Circadian+ Contributor Instructions
+# Pineal Contributor Instructions
 
-Circadian+ is written in Blood 0.0.23. It decides the brightness and the red,
+Pineal is written in Blood 0.0.23. It decides the brightness and the red,
 green and blue gain of a monitor from the time, the settings and what a person
 asks for. `ddcutil` sends the values over DDC/CI. The user service manager
 starts and stops the daemon. The README has a table of the files.
@@ -19,7 +19,7 @@ starts and stops the daemon. The README has a table of the files.
 - Write the status file in one move. The status file and the socket are `0600`.
 - One daemon for each socket. Replace a stale socket, never another file.
 - Usil reads the status file and `config --json`, and runs
-  `~/.cargo/bin/circadian-plus`. Raise `schema_version` when a field changes
+  `~/.local/bin/pineal`. Raise `schema_version` when a field changes
   its meaning.
 
 ## Checks

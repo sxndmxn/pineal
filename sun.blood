@@ -1,8 +1,8 @@
 /// When the sun rises and sets at a place, on a day.
 ///
 /// The formula is the one of the MIT-licensed `sunrise` 1.2.1 crate by Nathan Osman, which
-/// Circadian+ used before, so the times are the same to the second.
-namespace circadian_plus
+/// Pineal used before, so the times are the same to the second.
+namespace pineal
 
 priv const PI: f64 = 3.141592653589793
 priv const DEGREE: f64 = PI / 180.0

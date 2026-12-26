@@ -1,4 +1,4 @@
-namespace circadian_plus
+namespace pineal
 
 test "easing: every curve starts at 0 and ends at 1" {
     let names = ["linear", "ease_in", "ease_out", "ease_in_out", "sine", "smooth", "smoother", "cubic_bezier(0.42, 0, 0.58, 1)"]

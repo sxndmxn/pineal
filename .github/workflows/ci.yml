@@ -25,6 +25,6 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: blood build circadian_plus.main -o circadian-plus
-      - run: blood build circadian_plus.trial.main -o trial
-      - run: ./trial ./circadian-plus
+      - run: blood build pineal.main -o pineal
+      - run: blood build pineal.trial.main -o trial
+      - run: ./trial ./pineal

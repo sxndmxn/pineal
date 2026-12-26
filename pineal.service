@@ -1,0 +1,18 @@
+[Unit]
+Description=Pineal solar DDC/CI monitor controller
+Documentation=https://github.com/sxndmxn/pineal
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/pineal --config %h/.config/pineal/config.toml daemon
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=pineal
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=graphical-session.target

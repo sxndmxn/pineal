@@ -1,4 +1,4 @@
-# Circadian+ example configuration for one DDC/CI monitor.
+# Pineal example configuration for one DDC/CI monitor.
 mode = "auto"
 
 [location]
@@ -46,4 +46,4 @@ idle_tick_seconds = 30
 retry_seconds = 5
 max_retry_seconds = 60
 audit_seconds = 900
-status_file = "$XDG_RUNTIME_DIR/circadian-plus/status.json"
+status_file = "$XDG_RUNTIME_DIR/pineal/status.json"

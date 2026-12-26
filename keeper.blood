@@ -1,5 +1,5 @@
 /// Keeps the monitor on the schedule, or on the picture that a person asked for.
-namespace circadian_plus
+namespace pineal
 
 /// Who decides the picture: the schedule, a pause, or a person.
 @derive(Copy, Eq, Show, std.Json)

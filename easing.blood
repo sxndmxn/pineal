@@ -1,5 +1,5 @@
 /// The curves that a change of the monitor can follow.
-namespace circadian_plus
+namespace pineal
 
 /// How progress through a transition becomes progress of the picture.
 @derive(Copy, Eq, Show)

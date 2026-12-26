@@ -1,5 +1,5 @@
 /// What the daemon says: the status file, the answers on the control socket, and their text.
-namespace circadian_plus
+namespace pineal
 
 /// The whole state of the daemon. `schema_version` goes up when a field changes its meaning.
 @derive(Eq, std.Json)

@@ -2,7 +2,7 @@
 ///
 /// The client sends a line such as `night` or `set 10 80 0 0` and closes its side. The daemon
 /// answers with one JSON object and closes the connection.
-namespace circadian_plus
+namespace pineal
 
 /// More than any request or answer needs.
 priv const MAX_MESSAGE: u64 = 65536
@@ -82,7 +82,7 @@ pub fn ask(socket: str, request: Request, limit: u64) -> Status
 {
     let fd = try { std.sys.Unix.connect(socket)? } catch {
         std.sys.IoError { kind, .. } => fail Problem {
-            why: "cannot connect to Circadian+ daemon at $socket: ${kind.message()}"
+            why: "cannot connect to Pineal daemon at $socket: ${kind.message()}"
         },
     }
     defer { std.sys.Net.close_quiet(move fd) }
@@ -91,7 +91,7 @@ pub fn ask(socket: str, request: Request, limit: u64) -> Status
         std.sys.Net.shutdown_write(fd)?
         receive(fd, limit)?
     } catch {
-        std.sys.IoError { kind, .. } => fail Problem { why: "no answer from the Circadian+ daemon: ${kind.message()}" },
+        std.sys.IoError { kind, .. } => fail Problem { why: "no answer from the Pineal daemon: ${kind.message()}" },
     }
     let reply = try { std.json.decode_bytes<Reply>(answer.view_of())? } catch {
         std.json.Bad { .. } => fail Problem { why: "invalid daemon response" },

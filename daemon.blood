@@ -1,7 +1,7 @@
 /// The program that stays: it follows the schedule, checks the monitor, and answers requests.
 ///
 /// It sleeps until the next change, a request or a signal, so it does no work in between.
-namespace circadian_plus
+namespace pineal
 
 /// The part of a file mode that says what the file is, and its value for a socket.
 priv const FILE_TYPE: u16 = 0o170000
@@ -133,8 +133,8 @@ pub fn retry_seconds(daemon: Daemon, failures: u64) -> u64 {
 priv fn Daemon.State.report(mut state: Daemon.State) needs { std.sys.Stdio } {
     if state.keeper.error == state.reported { return }
     match state.keeper.error {
-        .Some(why) => if state.loudness != .Quiet { std.sys.Stdio.eprintln("circadian-plus: monitor update failed: $why") },
-        .None => if state.loudness == .Verbose { std.sys.Stdio.eprintln("circadian-plus: the monitor answers again") },
+        .Some(why) => if state.loudness != .Quiet { std.sys.Stdio.eprintln("pineal: monitor update failed: $why") },
+        .None => if state.loudness == .Verbose { std.sys.Stdio.eprintln("pineal: the monitor answers again") },
     }
     state.reported = state.keeper.error.clone()
 }
@@ -202,7 +202,7 @@ priv fn claim_socket(path: str) -> std.os.Fd
             if std.sys.Fs.stat(path)?.mode & FILE_TYPE != SOCKET { fail Problem { why: "refusing to replace non-socket control path $path" } }
             if (try std.sys.Unix.connect(path)) is .Ok(other) {
                 std.sys.Net.close_quiet(move other)
-                fail Problem { why: "another Circadian+ daemon is already listening at $path" }
+                fail Problem { why: "another Pineal daemon is already listening at $path" }
             }
             std.sys.Fs.remove(path)?
         }

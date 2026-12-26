@@ -1,8 +1,15 @@
 # Changelog
 
-All notable changes to Circadian+ are documented here.
+All notable changes to Pineal, which was called Circadian+ before, are documented here.
 
 ## [Unreleased]
+
+### Renamed to Pineal (0.6.0)
+
+- The program is `pineal` now, in `~/.local/bin`. The settings are in
+  `~/.config/pineal`, the status file and the socket in
+  `$XDG_RUNTIME_DIR/pineal`, the service is `pineal.service`, and the variables
+  start with `PINEAL_`. A `status_file` in an old settings file can keep its path.
 
 ### Rewritten in Blood (0.5.0)
 

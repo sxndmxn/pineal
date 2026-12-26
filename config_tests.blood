@@ -1,4 +1,4 @@
-namespace circadian_plus
+namespace pineal
 
 priv const SMALL: str = """
 [location]
@@ -32,7 +32,7 @@ test "config: a small file gets the defaults" {
     assert config.day == Picture { brightness: 50, red: 50, green: 50, blue: 50 }
     assert config.night == Picture { brightness: 5, red: 50, green: 0, blue: 0 }
     assert config.monitor.ddcutil_path == "/usr/bin/ddcutil"
-    assert config.daemon.status_file == "$$XDG_RUNTIME_DIR/circadian-plus/status.json"
+    assert config.daemon.status_file == "$$XDG_RUNTIME_DIR/pineal/status.json"
 }
 
 test "config: a table that is there in part fills up with 50" {
@@ -69,9 +69,9 @@ test "config: checks the parts that go together" {
 
 test "config: the environment goes over the file" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
-        ("CIRCADIAN_PLUS_MODE", "FIXED"), ("CIRCADIAN_PLUS_LATITUDE", "1.5"), ("CIRCADIAN_PLUS_LONGITUDE", "2"),
-        ("CIRCADIAN_PLUS_MONITOR_SERIAL", "S"), ("CIRCADIAN_PLUS_NIGHT_BLUE", "7"), ("CIRCADIAN_PLUS_EVENING_ANCHOR", "End"),
-        ("CIRCADIAN_PLUS_AUDIT_SECONDS", "60"),
+        ("PINEAL_MODE", "FIXED"), ("PINEAL_LATITUDE", "1.5"), ("PINEAL_LONGITUDE", "2"),
+        ("PINEAL_MONITOR_SERIAL", "S"), ("PINEAL_NIGHT_BLUE", "7"), ("PINEAL_EVENING_ANCHOR", "End"),
+        ("PINEAL_AUDIT_SECONDS", "60"),
     ])?) } {
         let config = Config {}
         apply_env(mut config)?
@@ -82,11 +82,11 @@ test "config: the environment goes over the file" {
         assert config.transition.evening_anchor == .End
         assert config.daemon.audit_seconds == 60
     }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("CIRCADIAN_PLUS_LATITUDE", "1.5")])?) } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PINEAL_LATITUDE", "1.5")])?) } {
         assert (try apply_env(mut Config {})).is_err()
     }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("CIRCADIAN_PLUS_DAY_RED", "x")])?) } {
-        assert (try apply_env(mut Config {})) == .Err(Problem { why: "invalid CIRCADIAN_PLUS_DAY_RED: x is not a whole number" })
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PINEAL_DAY_RED", "x")])?) } {
+        assert (try apply_env(mut Config {})) == .Err(Problem { why: "invalid PINEAL_DAY_RED: x is not a whole number" })
     }
 }
 

@@ -1,7 +1,7 @@
 .blood/
-/circadian-plus
+/pineal
 /trial
 target/
 *.toml
-!circadian-plus.toml
+!pineal.toml
 .DS_Store

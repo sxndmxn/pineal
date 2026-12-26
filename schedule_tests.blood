@@ -1,4 +1,4 @@
-namespace circadian_plus
+namespace pineal
 
 priv const HOUR: i64 = 3600
 

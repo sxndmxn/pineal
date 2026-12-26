@@ -1,4 +1,4 @@
-namespace circadian_plus
+namespace pineal
 
 test "ddc: picks the monitor without the slow checks" {
     let monitor = Monitor { manufacturer: "ACR", model: "One Two" }

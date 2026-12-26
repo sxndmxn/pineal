@@ -1,12 +1,12 @@
-/// The command line of `circadian-plus`.
-namespace circadian_plus
+/// The command line of `pineal`.
+namespace pineal
 
-priv const VERSION: str = "0.5.0"
+priv const VERSION: str = "0.6.0"
 
 priv const HELP: str = """
 Brightness and color of a DDC/CI monitor that follow the sun
 
-Usage: circadian-plus [OPTIONS] [COMMAND]
+Usage: pineal [OPTIONS] [COMMAND]
 
 Commands:
   daemon   Run the controller (the default)
@@ -50,17 +50,17 @@ pub fn main() -> u8
 {
     let args = try { parse_args(std.os.args())? } catch {
         Problem { why } => {
-            std.sys.Stdio.eprintln("circadian-plus: $why\nTry 'circadian-plus --help'.")
+            std.sys.Stdio.eprintln("pineal: $why\nTry 'pineal --help'.")
             return 2
         },
     }
     try {
-        let text = if args.help { HELP } else if args.version { "circadian-plus $VERSION\n" } else { run(args)? }
+        let text = if args.help { HELP } else if args.version { "pineal $VERSION\n" } else { run(args)? }
         std.sys.Stdio.write_out(text)?
         0
     } catch {
         Problem { why } => {
-            std.sys.Stdio.eprintln("circadian-plus: $why")
+            std.sys.Stdio.eprintln("pineal: $why")
             1
         },
         std.sys.IoError { kind, .. } => if kind is .BrokenPipe { 0 } else { 1 },

@@ -1,6 +1,6 @@
-namespace circadian_plus
+namespace pineal
 
-// The expected times come from the Rust version of Circadian+ and its `sunrise` crate.
+// The expected times come from the Rust version of this program and its `sunrise` crate.
 
 test "sun: the times of known days and places" {
     // Los Angeles, 2026-06-21 and 2026-12-21.

@@ -1,4 +1,4 @@
-namespace circadian_plus
+namespace pineal
 
 /// A monitor in memory. It says `lie` in place of what it shows, when there is one.
 @derive(Copy)
