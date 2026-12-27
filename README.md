@@ -2,6 +2,14 @@
 
 Pineal changes the brightness and the color of your screens with the sun, through Hyprland. In the evening it goes slowly from the day picture to the night picture, and in the morning back. The night has no blue and no green light, and everything stays readable in red. It is written in Blood. The *pineal* gland senses day and night, and lets melatonin into the blood when it gets dark.
 
+| Day | Evening, halfway |
+| --- | --- |
+| ![A desktop in its normal colors](docs/day.png) | ![The same desktop, darker and redder](docs/evening.png) |
+| **Night, 10 % brightness** | **Night colors, without the dimming** |
+| ![The same desktop in dark red](docs/night.png) | ![The same desktop in bright shades of red](docs/night-bright.png) |
+
+A screenshot can't show this, because Hyprland changes the colors after everything is drawn. These pictures are an example desktop with the color matrix that Pineal sends.
+
 Pineal was called Circadian+ before.
 
 ```sh
@@ -74,6 +82,7 @@ The day is 100 for all four and `gray` 0, which changes nothing.
 | `keeper.blood` | The schedule, a pause, or a person's choice |
 | `status.blood`, `protocol.blood` | What the daemon says, and how to ask |
 | `daemon.blood`, `main.blood` | The daemon and the command line |
+| `pictures.blood` | Makes the pictures above |
 | `trial.blood` | The trial with a pretend Hyprland |
 
 The formula for the sun comes from the MIT-licensed `sunrise` crate by Nathan Osman.

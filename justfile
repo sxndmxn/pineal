@@ -16,6 +16,11 @@ trial: build
     blood build pineal.trial.main -o trial
     ./trial ./pineal
 
+# Make the pictures of the README from docs/day.png.
+pictures:
+    blood build pineal.pictures.main -o pictures
+    ./pictures docs/day.png docs
+
 # Install for this user, and restart the daemon if it runs.
 install: build
     #!/usr/bin/env bash

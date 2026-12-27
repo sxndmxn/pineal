@@ -1,0 +1,52 @@
+/// Makes the pictures of the README. A real screenshot can't show what Pineal does, because
+/// Hyprland changes the colors after everything is drawn. So this puts the same matrix on a picture.
+///
+/// `./pictures day.png FOLDER` writes what the default settings make of it: `evening.png`, halfway,
+/// `night.png`, and `night-bright.png`, which is the night without the dimming.
+namespace pineal.pictures
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("Usage: pictures DAY.png FOLDER")
+        return 2
+    }
+    let config = pineal.Config {}
+    let day = config.day.tone()
+    let night = config.night.tone()
+    try {
+        let source = image.decode(std.sys.Fs.read(args[0])?, image.Caps.default())?
+        save(source, pineal.blend(day, night, 0.5).matrix(), "${args[1]}/evening.png")?
+        save(source, night.matrix(), "${args[1]}/night.png")?
+        let bright = pineal.Picture { brightness: 100, ..config.night }
+        save(source, bright.tone().matrix(), "${args[1]}/night-bright.png")?
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("$path: ${kind.message()}")
+            1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("${args[0]} is not a picture that can be used")
+            1
+        },
+    }
+}
+
+/// Writes `source` as a screen with `matrix` shows it.
+priv fn save(source: image.Image, matrix: pineal.Matrix, path: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, image.Error }
+{
+    let pixels = source.pixels.clone()
+    for pixel in 0..pixels.len() / 4 {
+        let at = pixel * 4
+        let from = [pixels[at].to_i32(), pixels[at + 1].to_i32(), pixels[at + 2].to_i32()]
+        for row in 0..3 {
+            let sum: i32 = pineal.ONE / 2
+            for i in 0..3 { sum += matrix.cells[row * 3 + i] * from[i] }
+            pixels[at + row] = (sum / pineal.ONE).to_u8()
+        }
+    }
+    let file = image.png_encode(image.Image { w: source.w, h: source.h, pixels })?
+    std.sys.Fs.write(path, file)?
+}

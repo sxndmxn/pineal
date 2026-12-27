@@ -1,6 +1,7 @@
 .blood/
 /pineal
 /trial
+/pictures
 target/
 *.toml
 !pineal.toml

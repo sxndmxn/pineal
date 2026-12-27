@@ -6,6 +6,7 @@ Package {
     toolchain: "0.0.25"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
     deps: [
+        Dep { name: "image", source: .Blood, caps: [] }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
         Dep { name: "toml", source: .Blood, caps: [] }
     ]
