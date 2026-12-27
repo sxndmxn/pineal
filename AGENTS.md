@@ -1,6 +1,6 @@
 # Pineal Contributor Instructions
 
-Pineal is written in Blood 0.0.23. It decides the brightness and the color of
+Pineal is written in Blood 0.0.25. It decides the brightness and the color of
 all screens from the time, the settings and what a person asks for. It speaks
 Wayland to Hyprland, which puts a color matrix into the graphics card. The user
 service manager starts and stops the daemon. The README has a table of the files.

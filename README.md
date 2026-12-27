@@ -9,7 +9,7 @@ blood pkg fetch
 just install
 ```
 
-You need Hyprland, Blood 0.0.23, Clang and `just`.
+You need Hyprland, Blood 0.0.25, Clang and `just`.
 
 `just install` puts the program at `~/.local/bin/pineal`, where the services and Usil look for it, and restarts the daemon if it runs.
 
