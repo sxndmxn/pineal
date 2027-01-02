@@ -108,11 +108,20 @@ priv fn receive(fd: std.os.Fd, limit: u64) -> std.bytes.Bytes
 {
     let deadline = std.sys.Clock.now() + limit
     let got = std.bytes.Bytes.new()
+    // A whole request often waits in the socket. Only open a poller if we need to wait.
+    std.sys.Net.set_nonblocking(fd, true)?
+    defer { std.sys.Net.set_nonblocking(fd, false) ?? () }
     loop {
         let now = std.sys.Clock.now()
         if now >= deadline { fail std.sys.io(.TimedOut, "") }
-        if !readable_within(fd, deadline - now)? { continue }
-        if std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 { return got }
+        let n = try { std.sys.Net.recv_upto(fd, mut got, 4096)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                let _ = readable_within(fd, deadline - now)?
+                continue
+            },
+            _ => ?,
+        }
+        if n == 0 { return got }
         if got.len() > MAX_MESSAGE { fail std.sys.io(.Invalid, "") }
     }
 }

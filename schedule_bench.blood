@@ -1,0 +1,27 @@
+/// Run `blood bench schedule_bench.blood` to compare one day of automatic scheduling.
+/// Both cases use the same clock values. Neither includes file or socket operations.
+namespace pineal
+
+pub fn bench_schedule_rebuild(mut b: std.perf.Bencher) -> u64 { schedule_ticks(mut b, false) }
+
+pub fn bench_schedule_reuse(mut b: std.perf.Bencher) -> u64 { schedule_ticks(mut b, true) }
+
+priv fn schedule_ticks(mut b: std.perf.Bencher, reuse: bool) -> u64 {
+    let config = Config { location: .Some(Place { latitude: 0.0, longitude: 0.0 }) }
+    let here = Here { now: 0, zone: time.TimeZone.utc() }
+    let start = 20614 * DAY * SECOND
+    let total: u64 = 0
+    while b.step() {
+        let calendar = Calendar {}
+        here.now = start
+        while here.now < start + DAY * SECOND {
+            let result = if reuse { try scheduled_plan(mut calendar, config, here.now) } else { try plan_at(config, here) }
+            let .Ok(plan) = result else { assert false; return 0 }
+            total += plan.desired.brightness.to_u64()
+            let moving = plan.phase is .TransitioningToDay | .TransitioningToNight
+            let tick = if moving { config.daemon.transition_tick_seconds } else { config.daemon.idle_tick_seconds }
+            here.now += tick.to_i64() * SECOND
+        }
+    }
+    total
+}
