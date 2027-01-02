@@ -5,9 +5,11 @@ priv fn noon() -> Here { Here { now: (20614 * DAY + DAY / 2) * SECOND, zone: tim
 
 priv fn keeper() -> Keeper { Keeper { config: Config { mode: .Fixed } } }
 
+priv fn at_noon(k: Keeper) -> Plan fails { Problem } { plan_at(k.config, noon())? }
+
 /// Follows `plan`, as the daemon does when Hyprland answers.
 priv fn follow(mut k: Keeper) -> bool fails { Problem } {
-    let plan = k.plan(noon())?
+    let plan = k.plan(at_noon(k)?)
     let wanted = k.wants(plan)
     if wanted { k.took(plan, ["DP-1"], noon().now) }
     wanted
@@ -18,21 +20,35 @@ test "keeper: the screens need a picture once" {
     assert k.actual() is .None
     assert follow(mut k)? && !follow(mut k)?
     assert k.actual() == .Some(k.config.day) && k.shown_at == .Some(noon().now) && k.screens == ["DP-1"]
-    let _ = k.handle(.Status, noon())?
+    let _ = k.handle(.Status, at_noon(k)?)
     assert !follow(mut k)?
-    let _ = k.handle(.Refresh, noon())?
+    let _ = k.handle(.Refresh, at_noon(k)?)
     assert follow(mut k)?
+}
+
+test "keeper: a pause keeps the exact tone even when small changes round to the same matrix" {
+    let k = keeper()
+    let here = noon()
+    here.now -= (4 * HOUR + HOUR / 2) * SECOND
+    let plan = k.plan(plan_at(k.config, here)?)
+    k.took(plan, ["DP-1"], here.now)
+    assert !k.wants(plan)
+    here.now += 1
+    let changed = k.handle(.Pause, plan_at(k.config, here)?)
+    assert changed.tone != plan.tone && !k.wants(changed)
+    assert k.handle(.Pause, at_noon(k)?).tone == changed.tone
+    assert k.handle(.Resume, at_noon(k)?).tone == k.config.day.tone()
 }
 
 test "keeper: a pause holds, a person decides, and resume gives back" {
     let k = keeper()
     let mine = Picture { brightness: 10, red: 80, green: 0, blue: 0 }
-    let plan = k.handle(.Set(mine), noon())?
+    let plan = k.handle(.Set(mine), at_noon(k)?)
     assert k.hold == .Manual && plan.desired == mine && plan.target == mine
-    let _ = k.handle(.Pause, noon())?
+    let _ = k.handle(.Pause, at_noon(k)?)
     assert k.hold == .Paused && k.held == .Some(mine.tone())
-    assert k.handle(.Night, noon())?.desired == k.config.night && k.hold == .Manual
-    assert k.handle(.Resume, noon())?.desired == k.config.day && k.hold == .Automatic
+    assert k.handle(.Night, at_noon(k)?).desired == k.config.night && k.hold == .Manual
+    assert k.handle(.Resume, at_noon(k)?).desired == k.config.day && k.hold == .Automatic
 }
 
 test "keeper: an error stays until the screens have the picture again" {
@@ -40,7 +56,7 @@ test "keeper: an error stays until the screens have the picture again" {
     assert follow(mut k)?
     k.lost("Hyprland is away")
     assert k.error == .Some("Hyprland is away") && k.actual() is .None && k.screens.is_empty()
-    let _ = k.handle(.Night, noon())?
+    let _ = k.handle(.Night, at_noon(k)?)
     assert k.error is .Some(_) && follow(mut k)? && k.error is .None
     assert k.actual() == .Some(k.config.night)
 }
@@ -72,9 +88,20 @@ test "protocol: the socket stands beside the status file" {
     assert socket_path("status.json") == "./control.sock"
 }
 
+test "protocol: a partial request times out while the sender keeps the socket open" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer { std.sys.Net.close_quiet(move client) }
+        defer { std.sys.Net.close_quiet(move server) }
+        std.sys.Net.send(client, "sta")?
+        let .Err(error) = (try receive(server, 5_000_000)) else { assert false; return }
+        assert error.kind == .TimedOut
+    }
+}
+
 test "status: goes to JSON and back" {
     let k = keeper()
-    let status = status_of(k, k.plan(noon())?, noon())
+    let status = status_of(k, k.plan(at_noon(k)?), noon())
     let json = std.json.encode(status)
     assert json.contains("\"override_mode\":\"automatic\"") && json.contains("\"sunrise\":null")
     assert json.contains("\"bedtime\":\"2026-06-10T22:00:00+00:00\"")

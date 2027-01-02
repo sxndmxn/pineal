@@ -24,8 +24,7 @@ pub fn Keeper.actual(keeper: Keeper) -> Option<Picture> {
 }
 
 /// The plan with a held picture in place of the scheduled one.
-pub fn Keeper.plan(keeper: Keeper, here: Here) -> Plan fails { Problem } {
-    let plan = plan_at(keeper.config, here)?
+pub fn Keeper.plan(keeper: Keeper, move plan: Plan) -> Plan {
     if keeper.held is .Some(tone) {
         plan.tone = tone
         plan.desired = tone.picture()
@@ -36,7 +35,10 @@ pub fn Keeper.plan(keeper: Keeper, here: Here) -> Plan fails { Problem } {
 
 /// Whether the screens need `plan`: a difference too small for the matrix is none.
 pub fn Keeper.wants(keeper: Keeper, plan: Plan) -> bool {
-    match keeper.shown { .Some(tone) => tone.matrix() != plan.tone.matrix(), .None => true }
+    match keeper.shown {
+        .Some(tone) => tone != plan.tone && tone.matrix() != plan.tone.matrix(),
+        .None => true,
+    }
 }
 
 /// Notes that the screens `names` show `plan`.
@@ -58,12 +60,12 @@ pub fn Keeper.lost(mut keeper: Keeper, why: str) {
 }
 
 /// Changes who decides, as `request` asks, and returns the plan after it.
-pub fn Keeper.handle(mut keeper: Keeper, request: Request, here: Here) -> Plan fails { Problem } {
+pub fn Keeper.handle(mut keeper: Keeper, request: Request, move automatic: Plan) -> Plan {
     match request {
         .Status => {},
         .Refresh => keeper.forget(),
         .Pause => {
-            keeper.held = .Some(keeper.plan(here)?.tone)
+            keeper.held = .Some(keeper.held ?? automatic.tone)
             keeper.hold = .Paused
         },
         .Resume => {
@@ -74,7 +76,7 @@ pub fn Keeper.handle(mut keeper: Keeper, request: Request, here: Here) -> Plan f
         .Night => keeper.keep(keeper.config.night),
         .Set(picture) => keeper.keep(picture),
     }
-    keeper.plan(here)?
+    keeper.plan(move automatic)
 }
 
 priv fn Keeper.keep(mut keeper: Keeper, picture: Picture) {

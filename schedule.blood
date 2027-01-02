@@ -45,11 +45,60 @@ priv struct Window { start: i64, end: i64, cut: i64, evening: bool }
 @derive(Copy)
 priv struct Events { morning: i64, evening: i64 }
 
+/// The parts of the schedule that stay the same for a local date.
+priv struct DaySchedule {
+    date: i64
+    events: Events
+    bedtime: i64
+    windows: Vec<Window>
+    day: Tone
+    night: Tone
+    easing: Easing
+}
+
+/// One daemon uses one set of settings for its lifetime. Only the date and zone can change.
+priv struct Calendar {
+    name: str = ""
+    zone: time.TimeZone = time.TimeZone.utc()
+    stamp: Option<std.sys.Stat> = Option.None
+    schedule: Option<DaySchedule> = Option.None
+}
+
+/// Check the target of the zone link. A replacement invalidates the whole day's schedule.
+priv fn refresh_zone(mut calendar: Calendar) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let name = zone_name()
+    let stamp = zone_stamp(name)
+    if name == calendar.name && (name == "" || (stamp.is_some() && stamp == calendar.stamp)) { return }
+    let zone = read_zone(name)?
+    // If the file changed during the read, check it again on the next tick.
+    if stamp.is_some() && stamp != zone_stamp(name) { stamp = .None }
+    calendar = Calendar { name, zone, stamp }
+}
+
+priv fn zone_stamp(name: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let path = if name.starts_with("/") { name.clone() } else {
+        if !time.is_valid_zone_name(name) { return .None }
+        std.path.join(time.DEFAULT_ZONEINFO_DIR, name)
+    }
+    let .Ok(info) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) else { return .None }
+    if info.kind is .File && info.file_id().is_some() { .Some(info) } else { .None }
+}
+
+priv fn scheduled_plan(mut calendar: Calendar, config: Config, now: i64) -> Plan fails { Problem } {
+    let today = local_day(now, calendar.zone)
+    if calendar.schedule is .Some(schedule) && schedule.date == today { return schedule.at(config, now) }
+    let schedule = schedule_on(config, today, calendar.zone)?
+    let plan = schedule.at(config, now)
+    calendar.schedule = .Some(schedule)
+    plan
+}
+
 /// The plan for a moment, from checked settings.
 pub fn plan_at(config: Config, here: Here) -> Plan fails { Problem } {
-    let now = here.now
-    let zone = here.zone
-    let today = local_day(here)
+    schedule_on(config, local_day(here.now, here.zone), here.zone)?.at(config, here.now)
+}
+
+priv fn schedule_on(config: Config, today: i64, zone: time.TimeZone) -> DaySchedule fails { Problem } {
     let events = events_on(config, today, zone)?
     let bed = clock_of("bedtime", config.schedule.bedtime)?
     let bedtime = local_moment(today, bed, zone)
@@ -57,12 +106,13 @@ pub fn plan_at(config: Config, here: Here) -> Plan fails { Problem } {
     // A transition can reach over midnight, so the days around today count too.
     let windows: Vec<Window> = []
     for day in [today - 1, today, today + 1] {
-        let around = events_on(config, day, zone)?
+        let around = if day == today { events } else { events_on(config, day, zone)? }
         let transition = config.transition
         let morning = window_at(around.morning, transition.morning_duration_minutes, transition.morning_anchor)
         let evening = window_at(around.evening, transition.evening_duration_minutes, transition.evening_anchor)
+        let limit = if day == today { bedtime } else { local_moment(day, bed, zone) }
         windows.push(morning)
-        windows.push(Window { cut: std.num.min(evening.end, local_moment(day, bed, zone)), evening: true, ..evening })
+        windows.push(Window { cut: std.num.min(evening.end, limit), evening: true, ..evening })
     }
     windows.sort_by { a, b => a.start.cmp(b.start) }
     for i in 1..windows.len() {
@@ -72,40 +122,49 @@ pub fn plan_at(config: Config, here: Here) -> Plan fails { Problem } {
         }
     }
 
+    DaySchedule {
+        date: today, events, bedtime, windows,
+        day: config.day.tone(), night: config.night.tone(), easing: easing_of(config.transition.easing)?,
+    }
+}
+
+/// Always derive the phase and progress from the clock, even if it moved backwards.
+priv fn DaySchedule.at(schedule: DaySchedule, config: Config, now: i64) -> Plan {
     let next: Option<i64> = .None
     let running: Option<Window> = .None
-    for window in windows {
+    for window in schedule.windows {
         for edge in [window.start, window.cut] {
             if edge > now && (next is .None || edge < (next ?? edge)) { next = .Some(edge) }
         }
         if running is .None && now >= window.start && now < window.cut { running = .Some(window) }
     }
 
-    let is_day = now >= events.morning && now < events.evening && now < bedtime
+    let events = schedule.events
+    let is_day = now >= events.morning && now < events.evening && now < schedule.bedtime
     let steady = if is_day { config.day } else { config.night }
     let solar = config.mode is .Auto
     let plan = Plan {
         phase: if is_day { .Day } else { .Night },
         desired: steady,
-        tone: steady.tone(),
+        tone: if is_day { schedule.day } else { schedule.night },
         target: steady,
         sunrise: if solar { .Some(events.morning) } else { .None },
         sunset: if solar { .Some(events.evening) } else { .None },
         wakeup: if solar { .None } else { .Some(events.morning) },
-        bedtime,
+        bedtime: schedule.bedtime,
         next_transition: next,
     }
     let .Some(window) = running else { return plan }
 
-    let from = if window.evening { config.day } else { config.night }
-    let to = if window.evening { config.night } else { config.day }
+    let from = if window.evening { schedule.day } else { schedule.night }
+    let to = if window.evening { schedule.night } else { schedule.day }
     let progress = std.f64.clamp((now - window.start).to_f64() / (window.end - window.start).to_f64(), 0.0, 1.0)
-    let tone = blend(from.tone(), to.tone(), easing_of(config.transition.easing)?.at(progress))
+    let tone = blend(from, to, schedule.easing.at(progress))
     Plan {
         phase: if window.evening { .TransitioningToNight } else { .TransitioningToDay },
         desired: tone.picture(),
         tone,
-        target: to,
+        target: if window.evening { config.night } else { config.day },
         progress,
         transition_start: .Some(window.start),
         transition_end: .Some(window.end),
@@ -155,8 +214,15 @@ pub fn look() -> Here needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { P
 
 /// The zone of the computer: `$$TZ`, else `/etc/localtime`, else UTC.
 pub fn local_zone() -> time.TimeZone needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    read_zone(zone_name())?
+}
+
+priv fn zone_name() -> str needs { std.sys.Env } {
     let named = std.sys.Env.var("TZ") ?? ":/etc/localtime"
-    let name = if named.starts_with(":") { named[1..].clone() } else { named }
+    if named.starts_with(":") { named[1..].clone() } else { named }
+}
+
+priv fn read_zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { Problem } {
     if name == "" { return time.TimeZone.utc() }
     try {
         if name.starts_with("/") { time.TimeZone.parse(std.sys.Fs.read(name)?)? } else { time.load_system(name)? }
@@ -167,9 +233,9 @@ pub fn local_zone() -> time.TimeZone needs { std.sys.Env, std.sys.Fs } fails { P
 }
 
 /// The day that it is here, counted from 1970-01-01.
-priv fn local_day(here: Here) -> i64 {
-    let secs = here.now.div_floor(SECOND)
-    (secs + here.zone.offset_at(secs).offset_secs.to_i64()).div_floor(DAY)
+priv fn local_day(now: i64, zone: time.TimeZone) -> i64 {
+    let secs = now.div_floor(SECOND)
+    (secs + zone.offset_at(secs).offset_secs.to_i64()).div_floor(DAY)
 }
 
 /// The moment when clocks in `zone` show `clock` seconds after midnight on `day`.

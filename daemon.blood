@@ -21,7 +21,7 @@ priv linear struct Daemon.State {
     keeper: Keeper
     status_path: str
     loudness: Loudness
-    zone: time.TimeZone
+    calendar: Calendar
     next_step: u64
     /// The connection that holds the colors, unless Hyprland is away.
     link: Option<Link>
@@ -39,7 +39,8 @@ pub fn run_daemon(config: Config, loudness: Loudness)
     let status_path = expand_path(config.daemon.status_file)?
     let socket = socket_path(status_path)
     let now = std.sys.Clock.now()
-    let zone = local_zone()?
+    let calendar = Calendar {}
+    refresh_zone(mut calendar)?
     let listener = claim_socket(socket)?
     defer { std.sys.Net.close_quiet(move listener) }
     defer { std.sys.Fs.remove(socket) ?? () }
@@ -47,7 +48,7 @@ pub fn run_daemon(config: Config, loudness: Loudness)
         keeper: Keeper { config: config.clone() },
         status_path,
         loudness,
-        zone,
+        calendar,
         next_step: now,
         link: .None,
     }
@@ -66,25 +67,26 @@ priv fn serve(mut state: Daemon.State, listener: std.os.Fd)
     let signals = std.sys.Signals.open([.Term, .Int, .Hup])?
     defer { std.sys.Signals.close(move signals) ?? () }
 
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL }, readable)?
+    }
+    let events: Vec<std.sys.PollEvent> = []
     loop {
         step(mut state)?
-        // Hyprland comes and goes, so its descriptor is not always there to wait for.
-        let poll = std.sys.Poll.open()?
-        defer { std.sys.Poll.close(mut poll) ?? () }
-        let readable = std.sys.Interest.of(.Readable)
-        std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: LISTENER }, readable)?
-        if std.sys.Signals.poll_fd(signals) is .Some(fd) {
-            std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL }, readable)?
-        }
+        // Only the Hyprland connection can change while we handle these events.
         if state.link is .Some(link) {
             std.sys.Poll.register_fd(mut poll, link.fd.borrow(), std.sys.Token { raw: HYPRLAND }, readable)?
         }
         let now = std.sys.Clock.now()
-        let events: Vec<std.sys.PollEvent> = []
         std.sys.Poll.wait(mut poll, mut events, .Some(if state.next_step > now { state.next_step - now } else { 0 }))?
+        if state.link is .Some(link) { std.sys.Poll.deregister_fd(mut poll, link.fd.borrow())? }
         if std.sys.Signals.try_recv(signals)? is .Some(_) { return }
         if events.any({ event => event.token.raw == HYPRLAND }) { hear(mut state) }
-        answer_all(mut state, listener)?
+        if events.any({ event => event.token.raw == LISTENER }) { answer_all(mut state, listener)? }
     }
 }
 
@@ -111,8 +113,8 @@ priv fn step(mut state: Daemon.State)
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { Problem }
 {
     if std.sys.Clock.now() < state.next_step { return }
-    let here = state.look()
-    let plan = state.keeper.plan(here)?
+    let (here, automatic) = state.look()?
+    let plan = state.keeper.plan(move automatic)
     update(mut state, plan, here)
     state.failures = if state.keeper.error is .Some(_) { state.failures + 1 } else { 0 }
     state.report()
@@ -168,10 +170,14 @@ priv fn let_go(move state: Daemon.State) needs { std.sys.Net } {
     }
 }
 
-/// The time now. The zone is read again each time, so a trip or a new `$$TZ` file counts at once.
-priv fn Daemon.State.look(mut state: Daemon.State) -> Here needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    state.zone = try { local_zone()? } catch { Problem { .. } => state.zone.clone() }
-    Here { now: std.time.wall_ns(), zone: state.zone.clone() }
+/// Keep the last good zone while its replacement is unreadable.
+priv fn Daemon.State.look(mut state: Daemon.State) -> (Here, Plan)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Problem }
+{
+    refresh_zone(mut state.calendar) ?? ()
+    let now = std.time.wall_ns()
+    let plan = scheduled_plan(mut state.calendar, state.keeper.config, now)?
+    (Here { now, zone: state.calendar.zone.clone() }, plan)
 }
 
 /// Nanoseconds until the next step: soon after an error, at a tick or a boundary otherwise.
@@ -228,8 +234,8 @@ priv fn answer(mut state: Daemon.State, client: std.os.Fd)
     let reply = try {
         let line = receive(client, REQUEST_LIMIT)?.to_str()?
         let request = parse_request(line)?
-        let here = state.look()
-        let plan = state.keeper.handle(request, here)?
+        let (here, automatic) = state.look()?
+        let plan = state.keeper.handle(request, move automatic)
         if !(request is .Status | .Refresh) { update(mut state, plan, here) }
         let status = status_of(state.keeper, plan, here)
         publish(state.status_path, status)?
